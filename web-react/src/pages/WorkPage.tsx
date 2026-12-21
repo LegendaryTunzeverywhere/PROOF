@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react';
 import { PanelHeader } from '../components/PanelHeader';
 import { Reveal } from '../components/Reveal';
 import { Modal } from '../components/Modal';
+import { ShareButton } from '../components/ShareButton';
+import { taskShareUrl } from '../lib/share';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { getPageCopy } from '../i18n/pageCopy';
@@ -841,11 +843,20 @@ export function WorkPage({ initialTab = 'work' }: { initialTab?: Tab }) {
                     ) : postedTasks.map((task) => (
                       <div key={task.id} className="rounded-2xl border border-brand-soft bg-brand-soft/20 p-4 shadow-sm">
                         <div className="flex items-start justify-between gap-3">
-                          <div>
+                          <div className="min-w-0 flex-1">
                             <h3 className="font-bold text-ink">{task.title}</h3>
                             <p className="mt-1 text-sm text-muted">{timeAgo(task.postedAt)} · {task.applicants ?? 0} applicant{task.applicants === 1 ? '' : 's'}</p>
                           </div>
-                          <span className="rounded-lg bg-gold/10 px-3 py-1.5 text-sm font-bold text-gold">{formatNim(task.budgetNim)} NIM</span>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="rounded-lg bg-gold/10 px-3 py-1.5 text-sm font-bold text-gold">{formatNim(task.budgetNim)} NIM</span>
+                            <ShareButton
+                              compact
+                              label="Share"
+                              url={taskShareUrl(task.id)}
+                              title={task.title}
+                              text={`${task.title} — ${formatNim(task.budgetNim)} NIM paid work on PROOF`}
+                            />
+                          </div>
                         </div>
                         <p className="mt-3 line-clamp-2 text-sm text-muted">{task.description}</p>
                         <div className="mt-4 flex items-center justify-between gap-3">

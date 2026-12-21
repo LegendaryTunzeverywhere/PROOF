@@ -83,6 +83,7 @@ export function LessonView({ pathId, skill, topic }: LessonViewProps) {
   const [isTutorOpen, setIsTutorOpen] = useState(false);
   const [accessChecking, setAccessChecking] = useState(true);
   const [lockedByLesson, setLockedByLesson] = useState<string | null>(null);
+  const [completedLocked, setCompletedLocked] = useState(false);
 
   useEffect(() => {
     console.log('[LessonView] Component mounted/updated. Skill:', skill, 'Topic:', topic);
@@ -92,6 +93,7 @@ export function LessonView({ pathId, skill, topic }: LessonViewProps) {
     setError(null);
     setAccessChecking(true);
     setLockedByLesson(null);
+    setCompletedLocked(false);
     loadLesson();
     void checkLessonAccess();
   }, [language, skill, topic]); // Reload lesson content when the locale changes.
@@ -107,6 +109,12 @@ export function LessonView({ pathId, skill, topic }: LessonViewProps) {
       const currentIndex = studies.findIndex(({ day, item }: { day: any; item: any }) =>
         day.index === Number(dayIndex) && item.topic === topic
       );
+      const currentStudy = currentIndex >= 0 ? studies[currentIndex] : studies.find(({ item }: { item: any }) => item.topic === topic);
+      // Completed lessons are locked forever and cannot be reopened/redone.
+      if (currentStudy?.item?.practiceDone) {
+        setCompletedLocked(true);
+        return;
+      }
       if (currentIndex > 0) {
         const unfinished = studies.slice(0, currentIndex).find(({ item }: { item: any }) => !item.practiceDone);
         if (unfinished) setLockedByLesson(unfinished.item.title || 'the previous lesson');
@@ -274,6 +282,25 @@ export function LessonView({ pathId, skill, topic }: LessonViewProps) {
             className="mt-4 inline-block rounded-lg bg-bad px-4 py-2 text-sm font-semibold text-white"
           >
             Back to Path
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (completedLocked) {
+    return (
+      <div className="mx-auto max-w-2xl p-6">
+        <div className="rounded-2xl border border-ok/30 bg-ok-soft/30 p-8 text-center shadow-sm">
+          <div className="mx-auto grid h-12 w-12 place-items-center rounded-xl bg-ok-soft text-2xl text-ok">
+            ✓
+          </div>
+          <h1 className="mt-4 text-2xl font-bold text-ink">Lesson completed</h1>
+          <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-muted">
+            This lesson is locked. Your XP and progress are saved, so it cannot be redone or rewarded again.
+          </p>
+          <Link to={`/learn/path/${pathId}`} className="mt-6 inline-flex h-11 items-center rounded-lg bg-ink px-4 text-sm font-bold text-surface transition-colors hover:bg-brand">
+            Back to path
           </Link>
         </div>
       </div>

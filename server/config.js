@@ -49,6 +49,9 @@ const defaultAllowedOrigins = isProduction
 
 export const config = {
   env: process.env.NODE_ENV || 'development',
+  // Demo identities, sponsored challenges, and teaching sessions are for local
+  // development only. Production stays clean unless explicitly opted in.
+  seedDemoData: process.env.SEED_DEMO_DATA === 'true' || (!isProduction && process.env.SEED_DEMO_DATA !== 'false'),
   port: int(process.env.PORT, 3000),
   dataDir: process.env.DATA_DIR || 'data',
   appUrl: process.env.APP_URL || (process.env.NODE_ENV === 'production'

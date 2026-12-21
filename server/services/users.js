@@ -429,7 +429,14 @@ export class UserService {
 
   async leaderboard(category = 'proofs', limit = 10, offset = 0) {
     const allUsers = await this.store.all('users');
-    const users = allUsers.filter((u) => !u.isClient);
+    let users = allUsers.filter((u) => !u.isClient);
+    // Seeded demo accounts (from seed.js) inflate rankings with fictional XP.
+    // Keep them out of production leaderboards without touching real users.
+    const hideDemo = this.config.env === 'production' || process.env.DB_MODE === 'supabase';
+    if (hideDemo) {
+      const seeded = new Set(['tunz', 'amaraokafor', 'kofimensah', 'lenafischer', 'diegoruiz', 'priyasharma']);
+      users = users.filter((u) => !(u.isDemo && seeded.has(String(u.usernameLower || u.username || '').toLowerCase())));
+    }
     const score = {
       proofs: async (u) => u.proofsPassed * 10 + u.xp / 50,
       score: async (u) => avgScore(this.store, u.id),

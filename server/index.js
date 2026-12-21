@@ -41,22 +41,28 @@ const store = process.env.DB_MODE === 'supabase'
   ? await (await import('./supabase-store.js')).createStore()
   : await new Store().open();
 if (store instanceof Store) {
-  // Only seed if using in-memory store (Supabase data managed separately)
+  // Only seed demo content in non-production environments. The real skill
+  // catalog is seeded separately by skills.seedCatalog() below.
   if (!fs.existsSync(path.join(config.dataDir, 'proof.json'))) {
-    await seed(store);
+    if (config.seedDemoData) await seed(store);
+    else console.log('[seed] Demo data skipped (production or SEED_DEMO_DATA=false).');
   }
 } else {
-  // Using Supabase - seed only if tables are empty
+  // Using Supabase - seed only when demo data is explicitly enabled.
   console.log('🗄️  Using Supabase - checking if seed needed...');
   const skillCount = await store.count('skills');
   if (skillCount === 0) {
-    console.log('📦 Seeding Supabase with demo data...');
-    try {
-      await seed(store);
-      console.log('✅ Seed completed');
-    } catch (err) {
-      console.error('❌ Seed failed:', err.message);
-      console.error('   Server will continue without demo data');
+    if (config.seedDemoData) {
+      console.log('📦 Seeding Supabase with demo data...');
+      try {
+        await seed(store);
+        console.log('✅ Seed completed');
+      } catch (err) {
+        console.error('❌ Seed failed:', err.message);
+        console.error('   Server will continue without demo data');
+      }
+    } else {
+      console.log('[seed] Demo data skipped (production or SEED_DEMO_DATA=false).');
     }
   }
 }
@@ -78,6 +84,8 @@ const teaching = new TeachingService(store, config, { users, skills, rewards, no
 export { store };
 
 skills.seedCatalog();
+// Demo marketplace/teaching/sponsor content is only created by seed() above in
+// non-production environments. Never inject mock rows on production startup.
 await seedRelations({ users, skills, market, teaching });
 console.log(`[proof] ready · engine=${config.ai.apiKey ? 'llm+engine' : 'engine'} · network=${config.nimiq.rpcUrl ? 'nimiq-rpc' : 'demo-ledger'}`);
 
@@ -530,6 +538,16 @@ route('PATCH', '/api/me', async (ctx) => {
     p.level = String(p.level || '').slice(0, 20);
     if (p.theme !== undefined && !['light', 'dark', 'system'].includes(p.theme)) delete p.theme;
     if (p.language !== undefined && !['en', 'es', 'fr', 'pt', 'de', 'zh'].includes(p.language)) delete p.language;
+    if (p.studyTime !== undefined) {
+      const studyTime = String(p.studyTime || '').trim();
+      if (/^([01]\d|2[0-3]):[0-5]\d$/.test(studyTime)) p.studyTime = studyTime;
+      else delete p.studyTime;
+    }
+    if (p.studyDuration !== undefined) {
+      const duration = parseInt(p.studyDuration, 10);
+      if (Number.isFinite(duration) && duration >= 10 && duration <= 180) p.studyDuration = duration;
+      else delete p.studyDuration;
+    }
     patch.prefs = p;
   }
   await users.update(user, patch);
@@ -564,7 +582,7 @@ route('GET', '/api/home', async (ctx) => {
     return { path: p, lastActivity };
   });
   const mostRecentPath = pathsWithActivity
-    .filter(p => pathProgress(p.path) < 100)
+    .filter(p => pathProgress(p.path, userAttempts) < 100)
     .sort((a, b) => b.lastActivity - a.lastActivity)[0];
   
   const continueLearning = mostRecentPath ? await pathView(mostRecentPath.path, user.id) : null;
@@ -597,7 +615,7 @@ route('GET', '/api/home', async (ctx) => {
     }
     
     acc[skill].pathCount += 1;
-    acc[skill].totalProgress += pathProgress(path);
+    acc[skill].totalProgress += pathProgress(path, userAttempts);
     
     // Count completed lessons in this path
     const progressKeys = Object.keys(path.progress || {});
@@ -710,7 +728,7 @@ route('GET', '/api/home', async (ctx) => {
     mySkills: topSkills,
     daily: { ...dailyView(daily), done: !!dailyDone, passed: dailyDone?.status === 'passed' },
     trending,
-    sponsored: await Promise.all(sponsored.slice().sort((a, b) => b.poolLuna - a.poolLuna).slice(0, 3)
+    sponsored: await Promise.all(sponsored.filter((s) => !isDemoSponsored(s)).sort((a, b) => b.poolLuna - a.poolLuna).slice(0, 3)
       .map((s) => sponsoredView(s, user.id))),
     recommendedTasks: tasks,
     recommendedSkills: recommendNextSkill(userSkillRows.map((s) => s.skillSlug)),
@@ -898,82 +916,111 @@ route('POST', '/api/paths/:id/progress', async (ctx) => {
     throw httpError(400, 'BAD_INPUT', 'Invalid topicSlug format');
   }
   
-  // Verify the day/topic actually exists in this path
-  const dayExists = p.days.some(d => d.index === dayIndex);
-  if (!dayExists) {
+  // The lesson must actually belong to the day the client claims. Otherwise a
+  // completed lesson could be replayed under another day index and farm XP,
+  // lesson counts, goal progress, and daily reward eligibility.
+  const day = (p.days || []).find((d) => d.index === dayIndex);
+  if (!day) {
     throw httpError(400, 'BAD_INPUT', `Day ${dayIndex} does not exist in this path`);
   }
-  
-  const topicExists = p.days.flatMap(d => d.items).some(item => item.topic === topicSlug);
-  if (!topicExists) {
-    throw httpError(400, 'BAD_INPUT', `Topic ${topicSlug} does not exist in this path`);
+  const studyItem = (day.items || []).find((item) => item.kind === 'study' && item.topic === topicSlug);
+  if (!studyItem) {
+    throw httpError(400, 'BAD_INPUT', `Lesson ${topicSlug} does not exist on day ${dayIndex}`);
   }
-  
-  const key = `${dayIndex}:${topicSlug}:${part}`;
-  const firstTime = !p.progress[key];
-  if (firstTime) {
-    p.progress[key] = now();
-    await store.update('paths', p.id, { progress: p.progress });
-    if (part === 'lesson') {
-      await users.touchStreak(user.id);
-      await users.addXp(user.id, 20, 'Lesson complete', `path:${p.id}:${dayIndex}:${topicSlug}:lesson`);
-      await userStats.incrementLessons(user.id);
-      await learningGoals.updateGoalProgress(user.id, 'weekly_lessons', 1);
-      await masteryBadges.checkSpecialBadges(user.id);
-      // Schedule this topic for spaced repetition — learning that repeats.
-      const doneItem = p.days.flatMap((d) => d.items).find((i) => i.topic === topicSlug);
-      if (doneItem) {
-        await spacedRepetition.scheduleReview(user.id, {
-          topicSlug: topicSlug,
-          topicTitle: doneItem.title,
-          skillSlug: p.skillSlug,
-        });
-      }
-    }
-    if (part === 'practice') {
-      await users.touchStreak(user.id);
-      await users.addXp(user.id, 10, 'Practice complete', `path:${p.id}:${dayIndex}:${topicSlug}:practice`);
-      await userStats.incrementPractices(user.id);
-      await learningGoals.updateGoalProgress(user.id, 'weekly_practices', 1);
-    }
-    // Check for new badges
-    const awarded = await masteryBadges.checkAndAwardBadges(user.id);
-    await store.save();
-    
-    // Send notifications for new badges
-    for (const badge of awarded) {
-      await notifications.push(user.id, {
-        type: 'badge', 
-        emoji: badge.definition.emoji, 
-        title: `Badge unlocked: ${badge.definition.name}`, 
-        body: badge.definition.description, 
-        href: '#/profile' 
+
+  const progress = { ...(p.progress || {}) };
+  // Completion is tracked per topic. A fully completed lesson (practice
+  // submitted) is permanently locked — it cannot be redone or re-rewarded,
+  // even via legacy progress keys written under a different day index.
+  const alreadyLesson = hasProgressItem(progress, day.index, topicSlug, 'lesson');
+  const alreadyPractice = hasProgressItem(progress, day.index, topicSlug, 'practice');
+  if (alreadyPractice || (part !== 'lesson' && part !== 'practice' && hasProgressItem(progress, day.index, topicSlug, part))) {
+    throw httpError(409, 'LESSON_LOCKED', 'This lesson is already completed and locked.');
+  }
+  if (part === 'lesson' && alreadyLesson) {
+    // Allow the client to resume and finish the practice step, but never
+    // award the lesson twice.
+    return json(res, 200, { progress, percent: pathProgress(p, await passedAttempts(p.userId)), xpAwarded: 0, alreadyCompleted: true });
+  }
+  if (part === 'practice' && !alreadyLesson) {
+    throw httpError(409, 'LESSON_NOT_STARTED', 'Submit the lesson practice before completing it.');
+  }
+
+  const key = `${day.index}:${topicSlug}:${part}`;
+  progress[key] = now();
+  await store.update('paths', p.id, { progress });
+  p.progress = progress;
+  let xpAwarded = 0;
+  if (part === 'lesson') {
+    await users.touchStreak(user.id);
+    await users.addXp(user.id, 20, 'Lesson complete', `path:${p.id}:${topicSlug}:lesson`);
+    await userStats.incrementLessons(user.id);
+    await learningGoals.updateGoalProgress(user.id, 'weekly_lessons', 1);
+    await masteryBadges.checkSpecialBadges(user.id);
+    xpAwarded = 20;
+    // Schedule this topic for spaced repetition — learning that repeats.
+    if (studyItem) {
+      await spacedRepetition.scheduleReview(user.id, {
+        topicSlug: topicSlug,
+        topicTitle: studyItem.title,
+        skillSlug: p.skillSlug,
       });
     }
+  } else if (part === 'practice') {
+    await users.touchStreak(user.id);
+    await users.addXp(user.id, 10, 'Practice complete', `path:${p.id}:${topicSlug}:practice`);
+    await userStats.incrementPractices(user.id);
+    await learningGoals.updateGoalProgress(user.id, 'weekly_practices', 1);
+    xpAwarded = 10;
   }
-  json(res, 200, { progress: p.progress, percent: pathProgress(p), xpAwarded: firstTime ? (part === 'lesson' ? 20 : 10) : 0 });
+  // Check for new badges
+  const awarded = await masteryBadges.checkAndAwardBadges(user.id);
+  await store.save();
+
+  // Send notifications for new badges
+  for (const badge of awarded) {
+    await notifications.push(user.id, {
+      type: 'badge',
+      emoji: badge.definition.emoji,
+      title: `Badge unlocked: ${badge.definition.name}`,
+      body: badge.definition.description,
+      href: '#/profile',
+    });
+  }
+  json(res, 200, {
+    progress,
+    percent: pathProgress(p, await passedAttempts(user.id)),
+    xpAwarded,
+    locked: part === 'practice',
+  });
 });
 
-function pathProgress(p) {
-  const items = p.days.flatMap((d) => d.items);
+async function passedAttempts(userId) {
+  const attempts = await store.filter('attempts', (a) => a.userId === userId && a.status === 'passed');
+  return attempts;
+}
+
+function pathProgress(p, attempts = []) {
+  const items = (p.days || []).flatMap((d) => d.items || []);
   const total = items.length;
   if (!total) return 0;
-  
-  // Count only items that have actual completed lessons or proof challenges
-  const progressKeys = Object.keys(p.progress || {});
-  if (progressKeys.length === 0) return 0;
-  
-  // Count topics that have at least lesson OR practice completed
-  const completedTopics = new Set();
-  progressKeys.forEach(key => {
-    const parts = key.split(':');
-    if (parts.length >= 2) {
-      const topic = parts[1];
-      completedTopics.add(topic);
+
+  const progress = p.progress || {};
+  if (Object.keys(progress).length === 0) return 0;
+  const passedChallengeIds = new Set(
+    (attempts || [])
+      .filter((attempt) => attempt && attempt.status === 'passed' && String(attempt.userId || p.userId) === String(p.userId))
+      .map((attempt) => attempt.challengeId)
+  );
+
+  const doneItems = items.filter((item) => {
+    if (item.kind === 'study') {
+      // A study item only counts once the full lesson + practice is complete.
+      return hasProgressItem(progress, null, item.topic, 'practice');
     }
+    // Proof/project/final items count only when their challenge was passed.
+    return Boolean(item.challengeId && passedChallengeIds.has(item.challengeId));
   });
-  
-  const doneItems = items.filter((i) => completedTopics.has(i.topic));
   return Math.round((doneItems.length / total) * 100);
 }
 
@@ -1057,14 +1104,17 @@ function normalizeTopicForProgress(topic) {
 
 function hasProgressItem(progress, dayIndex, topic, part) {
   const normalizedTopic = normalizeTopicForProgress(topic);
-  const directKey = `${dayIndex}:${topic}:${part}`;
-  if (progress?.[directKey]) return true;
+  if (dayIndex !== null && dayIndex !== undefined) {
+    const directKey = `${dayIndex}:${topic}:${part}`;
+    if (progress?.[directKey]) return true;
+  }
 
   for (const [key, value] of Object.entries(progress || {})) {
     if (!value) continue;
-    const [storedDay, storedTopic, storedPart] = String(key).split(':');
+    const [, storedTopic, storedPart] = String(key).split(':');
     if (storedPart !== part) continue;
-    if (Number(storedDay) !== Number(dayIndex)) continue;
+    // Completion is per topic: legacy keys written under a wrong day index
+    // still count, so a completed lesson cannot be unlocked again.
     if (normalizeTopicForProgress(storedTopic) === normalizedTopic) return true;
   }
   return false;
@@ -1151,14 +1201,110 @@ async function pathView(p, userId) {
     })),
   }));
   // Total NIM attachable across all proof items in the path (mirrors the
-  // generator's rewardPool) — the UI shows this as the path's reward pool.
+  // generator's rewardPool) - the UI shows this as the path's reward pool.
   const rewardNim = days.reduce((total, d) => total + (d.items || []).reduce((dayTotal, i) => dayTotal + Number(i.rewardNim || 0), 0), 0);
+  const curriculumView = buildCurriculumView(days, p);
   return {
     id: p.id, title: p.title, description: p.description, goal: p.goal,
     skillSlug: p.skillSlug, skillName: p.skillName, skillEmoji: p.skillEmoji,
     level: p.level, minutesPerDay: p.minutesPerDay, engine: p.engine,
     totalXp: p.totalXp, rewardNim,
-    days, percent: pathProgress(p), createdAt: p.createdAt,
+    outcomes: curriculumView.outcomes,
+    totalMin: curriculumView.totalMin,
+    curriculum: curriculumView.curriculum,
+    weeks: curriculumView.weeks,
+    days: curriculumView.days,
+    percent: pathProgress(p, userAttempts), createdAt: p.createdAt,
+  };
+}
+
+/**
+ * Make sure every path (including older rows and document paths) exposes a
+ * readable curriculum: path outcomes, per-day focus/objectives, and weekly
+ * milestones. Stored enriched days pass through untouched; legacy days get
+ * sensible defaults derived from their titles.
+ */
+function buildCurriculumView(days, p = {}) {
+  const normalizedDays = (days || []).map((day, i) => {
+    const items = Array.isArray(day.items) ? day.items : [];
+    const studyItems = items.filter((item) => item.kind === 'study');
+    const objectives = Array.isArray(day.objectives) && day.objectives.length
+      ? day.objectives
+      : studyItems.flatMap((item) => Array.isArray(item.objectives) ? item.objectives : []).filter(Boolean).slice(0, 3);
+    return {
+      ...day,
+      index: day.index ?? i + 1,
+      focus: day.focus || (studyItems.map((item) => item.title).filter(Boolean).join(' + ') || day.title || ''),
+      objectives,
+    };
+  });
+
+  const outcomes = [];
+  const addOutcome = (value) => {
+    const clean = String(value || '').trim();
+    if (clean && !outcomes.includes(clean) && outcomes.length < 8) outcomes.push(clean);
+  };
+  for (const day of normalizedDays) {
+    for (const item of day.items || []) {
+      if (item.kind === 'study') for (const objective of item.objectives || []) addOutcome(objective);
+    }
+  }
+  if (!outcomes.length) {
+    for (const day of normalizedDays) addOutcome(day.title);
+  }
+
+  const weekThemes = ['Foundations', 'Build & Practice', 'Proof & Mastery'];
+  const weeks = [];
+  for (let i = 0; i < normalizedDays.length; i += 7) {
+    const slice = normalizedDays.slice(i, i + 7);
+    const weekIndex = Math.floor(i / 7) + 1;
+    const totalWeeks = Math.ceil(normalizedDays.length / 7);
+    const theme = totalWeeks === 1 ? 'Full path'
+      : weekIndex === 1 ? weekThemes[0]
+      : weekIndex === totalWeeks ? weekThemes[2]
+      : weekThemes[1];
+    const weekObjectives = [];
+    for (const day of slice) {
+      for (const objective of day.objectives || []) {
+        if (!weekObjectives.includes(objective) && weekObjectives.length < 3) weekObjectives.push(objective);
+      }
+    }
+    weeks.push({
+      index: weekIndex,
+      title: totalWeeks === 1 ? 'This week’s plan' : `Week ${weekIndex} · ${theme}`,
+      theme,
+      dayIndexes: slice.map((day) => day.index),
+      estMin: slice.reduce((sum, day) => sum + Number(day.estMin || 0), 0),
+      xp: slice.reduce((sum, day) => sum + Number(day.xp || 0), 0),
+      rewardNim: slice.reduce((sum, day) => sum + Number(day.rewardNim || 0), 0),
+      objectives: weekObjectives,
+    });
+  }
+  for (const day of normalizedDays) {
+    const week = weeks.find((entry) => entry.dayIndexes.includes(day.index));
+    day.week = day.week || week?.index || 1;
+    if (day.milestone === undefined) {
+      day.milestone = week ? day.index === week.dayIndexes[week.dayIndexes.length - 1] : false;
+    }
+  }
+
+  const totalMin = normalizedDays.reduce((sum, day) => sum + Number(day.estMin || 0), 0);
+  const count = (kind) => normalizedDays.reduce(
+    (sum, day) => sum + (day.items || []).filter((item) => item.kind === kind).length, 0
+  );
+  return {
+    days: normalizedDays,
+    outcomes,
+    totalMin,
+    weeks,
+    curriculum: {
+      lessons: count('study'),
+      proofs: count('proof'),
+      projects: count('project'),
+      finals: count('final'),
+      totalMin,
+      estimatedHours: Math.round((totalMin / 60) * 10) / 10,
+    },
   };
 }
 
@@ -1394,15 +1540,66 @@ route('GET', '/api/challenges/:id', async (ctx) => {
       ch = await challenges.get(params.id);
     }
   }
-  const open = await store.find('attempts', (a) => a.userId === user.id && a.challengeId === ch.id && a.status === 'in_progress');
-  json(res, 200, { challenge: challengeView(ch), openAttemptId: open?.id || null });
+  const [open, passedAttempt] = await Promise.all([
+    store.find('attempts', (a) => a.userId === user.id && a.challengeId === ch.id && a.status === 'in_progress'),
+    store.find('attempts', (a) => a.userId === user.id && a.challengeId === ch.id && a.status === 'passed'),
+  ]);
+  let passedAttemptView = null;
+  if (passedAttempt) {
+    const [evaluation, proof] = await Promise.all([
+      passedAttempt.evaluationId ? store.get('evaluations', passedAttempt.evaluationId) : null,
+      store.find('skill_proofs', (p) => p.userId === user.id && p.challengeId === ch.id && p.passed),
+    ]);
+    passedAttemptView = {
+      id: passedAttempt.id,
+      userId: passedAttempt.userId,
+      challengeId: passedAttempt.challengeId,
+      status: 'passed',
+      score: passedAttempt.score,
+      feedback: evaluation?.feedback || '',
+      submittedAt: passedAttempt.submittedAt,
+      rewardClaimed: !!passedAttempt.rewardClaimed,
+      reward: passedAttempt.rewardClaimed ? { granted: true, amountNim: challengeView(ch).rewardNim || 0 } : undefined,
+      proof: proof ? { id: proof.id, publicId: proof.publicId, score: proof.score, passed: true } : null,
+    };
+  }
+  json(res, 200, {
+    challenge: challengeView(ch),
+    openAttemptId: passedAttempt ? null : open?.id || null,
+    passed: Boolean(passedAttempt),
+    locked: Boolean(passedAttempt),
+    passedAttempt: passedAttemptView,
+  });
 });
 
 route('GET', '/api/daily', async (ctx) => {
   const { user, res } = ctx;
   const daily = await challenges.todayDaily();
-  const done = await store.findOptimized('attempts', { userId: user.id, challengeId: daily.id, submittedAt_not_null: true });
-  json(res, 200, { challenge: { ...challengeView(daily), kind: 'daily' }, done: !!done, passed: done?.status === 'passed', attemptId: done?.id || null });
+  const [attempts, open] = await Promise.all([
+    store.filter('attempts', (a) => a.userId === user.id && a.challengeId === daily.id && a.submittedAt),
+    store.find('attempts', (a) => a.userId === user.id && a.challengeId === daily.id && a.status === 'in_progress'),
+  ]);
+  const sorted = attempts.sort((a, b) => b.submittedAt - a.submittedAt);
+  const passedAttempt = sorted.find((a) => a.status === 'passed');
+  let passedAttemptView = null;
+  if (passedAttempt) {
+    const evaluation = passedAttempt.evaluationId ? await store.get('evaluations', passedAttempt.evaluationId) : null;
+    passedAttemptView = {
+      id: passedAttempt.id, userId: passedAttempt.userId, challengeId: passedAttempt.challengeId,
+      status: 'passed', score: passedAttempt.score, feedback: evaluation?.feedback || '',
+      submittedAt: passedAttempt.submittedAt, rewardClaimed: !!passedAttempt.rewardClaimed,
+      reward: passedAttempt.rewardClaimed ? { granted: true, amountNim: daily.rewardNim || 0 } : undefined,
+    };
+  }
+  json(res, 200, {
+    challenge: { ...challengeView(daily), kind: 'daily' },
+    done: sorted.length > 0,
+    passed: Boolean(passedAttempt),
+    locked: Boolean(passedAttempt),
+    attemptId: passedAttemptView?.id || null,
+    openAttemptId: passedAttempt ? null : open?.id || null,
+    passedAttempt: passedAttemptView,
+  });
 });
 
 route('POST', '/api/challenges/:id/start', async (ctx) => {
@@ -1873,13 +2070,29 @@ async function dailyLearningActivity(userId) {
   const start = new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z').getTime();
   const [paths, attempts] = await Promise.all([
     store.filter('paths', (path) => path.userId === userId),
-    store.filter('attempts', (attempt) => attempt.userId === userId && attempt.submittedAt >= start),
+    // Only a PASSED proof counts as today's learning activity; failed retakes
+    // are practice and must not unlock the daily NIM claim.
+    store.filter('attempts', (attempt) => attempt.userId === userId && attempt.submittedAt >= start && attempt.status === 'passed'),
   ]);
-  const progressActivity = paths.flatMap((path) => Object.entries(path.progress || {}))
-    .map(([key, value]) => ({ part: String(key).split(':').at(-1), value }))
-    .find(({ part, value }) => {
+  const progressActivity = paths.flatMap((path) => {
+    const entries = Object.entries(path.progress || {});
+    const practiceTopics = new Set(entries
+      .filter(([key, value]) => value && String(key).endsWith(':practice'))
+      .map(([key]) => normalizeTopicForProgress(String(key).split(':')[1])));
+    return entries.map(([key, value]) => {
+      const parts = String(key).split(':');
+      const topic = normalizeTopicForProgress(parts[1]);
+      const part = parts.at(-1);
+      const completed = part === 'practice' || part === 'quiz' || (part === 'lesson' && practiceTopics.has(topic));
+      return { part, value, completed };
+    });
+  })
+    .find(({ part, value, completed }) => {
       const timestamp = typeof value === 'number' ? value : Date.parse(String(value));
-      return ['lesson', 'practice', 'quiz'].includes(part) && Number.isFinite(timestamp) && timestamp >= start;
+      // Only fully completed lesson/practice/quiz work counts for the daily
+      // claim; reopened or half-finished lessons must not unlock NIM.
+      return completed && ['lesson', 'practice', 'quiz'].includes(part)
+        && Number.isFinite(timestamp) && timestamp >= start;
     });
   const hasActivity = Boolean(progressActivity || attempts.length);
   return { hasActivity, source: progressActivity?.part || (attempts.length ? 'proof' : null) };
@@ -1981,7 +2194,7 @@ route('GET', '/api/teach/sessions', async (ctx) => {
 route('POST', '/api/teach/sessions', async (ctx) => {
   const { user, body, res } = ctx;
   const session = await teaching.createSession(user, body || {});
-  json(res, 201, { session: teaching.view(session) });
+  json(res, 201, { session: await teaching.view(session) });
 });
 route('GET', '/api/teach/mine', async (ctx) => {
   const { user, res } = ctx;
@@ -2069,23 +2282,30 @@ route('GET', '/api/search', async (ctx) => {
   json(res, 200, { results });
 });
 
+const LEGACY_DEMO_SPONSORED_IDS = new Set(['spon_python', 'spon_web', 'spon_ai']);
+function isDemoSponsored(challenge) {
+  return !challenge || challenge.isDemo === true || LEGACY_DEMO_SPONSORED_IDS.has(challenge.id);
+}
+
 route('GET', '/api/sponsored', async (ctx) => {
   const { user, res } = ctx;
-  const all = await store.all('sponsored_challenges');
+  const all = (await store.all('sponsored_challenges')).filter((s) => !isDemoSponsored(s));
   json(res, 200, { sponsored: await Promise.all(all.map((s) => sponsoredView(s, user.id))) });
 });
 
 route('POST', '/api/sponsored/:id/join', async (ctx) => {
   const { user, params, res } = ctx;
-  const s = store.get('sponsored_challenges', params.id);
-  if (!s) throw httpError(404, 'NOT_FOUND', 'Challenge not found.');
+  const s = await store.get('sponsored_challenges', params.id);
+  if (!s || isDemoSponsored(s)) throw httpError(404, 'NOT_FOUND', 'Challenge not found.');
+  if (Number.isFinite(Number(s.endsInDays)) && Number(s.endsInDays) <= 0)
+    throw httpError(409, 'ENDED', 'This challenge has ended.');
   const key = `${user.id}:${s.id}`;
-  if (store.find('sponsored_participants', (p) => p.key === key))
+  if (await store.find('sponsored_participants', (p) => p.key === key))
     throw httpError(409, 'ALREADY_JOINED', 'You already joined this challenge.');
-  store.insert('sponsored_participants', { id: uid('sp'), key, userId: user.id, sponsoredId: s.id, joinedAt: now() });
+  await store.insert('sponsored_participants', { id: uid('sp'), key, userId: user.id, sponsoredId: s.id, joinedAt: now() });
   await notifications.push(user.id, { type: 'sponsored', emoji: '🏆', title: `You're in: ${s.title}`, body: `${toNim(s.poolLuna)} NIM pool — pass the final proof to qualify.`, href: '#/prove' });
-  store.save();
-  json(res, 201, { sponsored: await sponsoredView(store.get('sponsored_challenges', s.id), user.id) });
+  await store.save();
+  json(res, 201, { sponsored: await sponsoredView(await store.get('sponsored_challenges', s.id), user.id) });
 });
 
 async function sponsoredView(s, userId) {
@@ -2094,7 +2314,7 @@ async function sponsoredView(s, userId) {
     emoji: s.emoji, sponsor: s.sponsor,
     poolNim: toNim(s.poolLuna), topNim: toNim(s.topLuna), qualifiedNim: toNim(s.qualifiedLuna),
     participants: await store.count('sponsored_participants', (p) => p.sponsoredId === s.id), endsInDays: s.endsInDays,
-    joined: !!store.find('sponsored_participants', (p) => p.userId === userId && p.sponsoredId === s.id),
+    joined: !!(await store.find('sponsored_participants', (p) => p.userId === userId && p.sponsoredId === s.id)),
   };
 }
 
@@ -2149,22 +2369,106 @@ route('GET', '/api/profile/:username', async (ctx) => {
   json(res, 200, { profile });
 });
 
-route('GET', '/api/share/proof/:publicId', (ctx) => {
+route('GET', '/api/share/proof/:publicId', async (ctx) => {
   const { params, res } = ctx;
-  const proof = skills.proofByPublicId(params.publicId);
+  const proof = await skills.proofByPublicId(params.publicId);
   if (!proof) throw httpError(404, 'NOT_FOUND', 'Proof not found.');
-  const user = users.get(proof.userId);
-  const us = skills.userSkill(proof.userId, proof.skillSlug);
+  const user = await users.get(proof.userId);
+  const hideDemo = config.env === 'production' || process.env.DB_MODE === 'supabase';
+  if (hideDemo && (user?.isDemo || user?.walletMode === 'demo'))
+    throw httpError(404, 'NOT_FOUND', 'Proof not found.');
+  const us = await skills.userSkill(proof.userId, proof.skillSlug);
+  const skill = await skills.bySlug(proof.skillSlug);
   json(res, 200, {
     proof: {
       publicId: proof.publicId, username: user?.username, avatar: user?.avatar,
-      skillName: skills.bySlug(proof.skillSlug)?.name || proof.skillSlug,
+      skillName: skill?.name || proof.skillSlug,
       skillSlug: proof.skillSlug, score: proof.score, passed: proof.passed,
       challengeTitle: proof.challengeTitle, kind: proof.kind,
       tier: us ? skills.tierFor(us.score) : null, verified: us?.verified || false,
       proofsCompleted: us?.passed || 1,
       reputation: user?.reputation, completedAt: proof.completedAt,
       shareUrl: `${config.appUrl}/p/${proof.publicId}`,
+    },
+  });
+});
+
+route('GET', '/api/share/skill/:slug', async (ctx) => {
+  const { params, query, res } = ctx;
+  const skill = await skills.bySlug(params.slug);
+  if (!skill) throw httpError(404, 'NOT_FOUND', 'Skill not found.');
+  const [allUserSkills, allUsers] = await Promise.all([
+    store.filter('user_skills', (s) => s.skillSlug === params.slug),
+    store.all('users'),
+  ]);
+  const usersById = new Map(allUsers.map((u) => [u.id, u]));
+  const isRealUser = (u) => Boolean(u && !u.isDemo && u.walletMode !== 'demo');
+  // Public skill stats must reflect real learners only — seeded demo accounts
+  // must never inflate shared social proof.
+  const userSkills = allUserSkills.filter((entry) => isRealUser(usersById.get(entry.userId)));
+  const ranked = [...userSkills].sort((a, b) => (b.score || 0) - (a.score || 0));
+  const topProofers = [];
+  for (const entry of ranked.slice(0, 5)) {
+    const u = usersById.get(entry.userId);
+    if (!u) continue;
+    topProofers.push({
+      username: u.username, avatar: u.avatar,
+      score: entry.score || 0, tier: skills.tierFor(entry.score || 0),
+      verified: !!entry.verified,
+    });
+  }
+  let proofer = null;
+  const username = query.get('u');
+  if (username) {
+    const u = await users.findByUsername(String(username).slice(0, 40));
+    if (isRealUser(u)) {
+      const us = userSkills.find((entry) => entry.userId === u.id);
+      if (us) {
+        proofer = {
+          username: u.username, avatar: u.avatar, score: us.score || 0,
+          tier: skills.tierFor(us.score || 0), verified: !!us.verified,
+          proofsPassed: us.passed || 0,
+        };
+      }
+    }
+  }
+  const realUserIds = new Set(userSkills.map((entry) => entry.userId));
+  const proofs = await store.filter('skill_proofs', (proof) => proof.skillSlug === params.slug && realUserIds.has(proof.userId));
+  json(res, 200, {
+    skill: {
+      slug: skill.slug, name: skill.name, emoji: skill.emoji, blurb: skill.blurb || skill.description || '',
+      category: skill.category || 'skills',
+      description: skill.blurb || skill.description || '',
+    },
+    stats: {
+      learners: userSkills.length,
+      verifiedLearners: userSkills.filter((entry) => entry.verified).length,
+      proofsPassed: proofs.filter((proof) => proof.passed).length,
+    },
+    topProofers,
+    proofer,
+  });
+});
+
+route('GET', '/api/share/task/:id', async (ctx) => {
+  const { params, res } = ctx;
+  const task = await store.get('marketplace_tasks', params.id);
+  if (!task) throw httpError(404, 'NOT_FOUND', 'Posted work not found.');
+  const client = await users.get(task.clientId);
+  if ((config.env === 'production' || process.env.DB_MODE === 'supabase')
+      && (client?.isDemo || client?.walletMode === 'demo'))
+    throw httpError(404, 'NOT_FOUND', 'Posted work not found.');
+  const view = await market.taskView(task, null);
+  const skill = task.minProof?.skillSlug ? await skills.bySlug(task.minProof.skillSlug) : null;
+  json(res, 200, {
+    task: {
+      id: view.id, title: view.title, description: view.description,
+      budgetNim: view.budgetNim, status: view.status, postedAt: view.postedAt,
+      tags: view.tags || [], minProof: view.minProof || null,
+      applicants: view.applicants || 0,
+      client: client ? { username: client.username, avatar: client.avatar, reputation: client.reputation || 0 } : null,
+      skillName: skill?.name || (task.minProof?.skillSlug || null),
+      shareUrl: `${config.appUrl}/task/${task.id}`,
     },
   });
 });
@@ -2455,8 +2759,10 @@ route('GET', '/api/tts', async (ctx) => {
 async function proofData(publicId) {
   const proof = await skills.proofByPublicId(publicId);
   if (!proof) return null;
-  const user = users.get(proof.userId);
-  const skill = skills.bySlug(proof.skillSlug);
+  const user = await users.get(proof.userId);
+  const hideDemo = config.env === 'production' || process.env.DB_MODE === 'supabase';
+  if (hideDemo && (user?.isDemo || user?.walletMode === 'demo')) return null;
+  const skill = await skills.bySlug(proof.skillSlug);
   const us = await skills.userSkill(proof.userId, proof.skillSlug);
   return {
     proof, user, skill,

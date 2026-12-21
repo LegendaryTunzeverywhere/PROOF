@@ -38,6 +38,8 @@ export interface User {
     interests?: string[];
     theme?: 'light' | 'dark' | 'system';
     language?: 'en' | 'es' | 'fr' | 'pt' | 'de' | 'zh';
+    studyTime?: string;
+    studyDuration?: number;
   };
   proofsPassed?: number;
   walletModeIsDemo: boolean;
@@ -87,15 +89,43 @@ export interface LearningPath {
   totalXp: number;
   rewardNim: number;
   days: PathDay[];
+  outcomes?: string[];
+  totalMin?: number;
+  weeks?: PathWeek[];
+  curriculum?: PathCurriculum;
   percent: number;
   createdAt: number;
   engine?: string;
+}
+
+export interface PathCurriculum {
+  lessons: number;
+  proofs: number;
+  projects: number;
+  finals: number;
+  totalMin: number;
+  estimatedHours: number;
+}
+
+export interface PathWeek {
+  index: number;
+  title: string;
+  theme: string;
+  dayIndexes: number[];
+  estMin: number;
+  xp: number;
+  rewardNim: number;
+  objectives: string[];
 }
 
 export interface PathDay {
   index: number;
   day: number;
   title: string;
+  focus?: string;
+  objectives?: string[];
+  week?: number;
+  milestone?: boolean;
   estMin: number;
   xp: number;
   rewardNim: number;
@@ -107,6 +137,9 @@ export interface PathItem {
   title: string;
   topic: string;
   kind: 'study' | 'checkpoint' | 'project' | 'final';
+  summary?: string;
+  objectives?: string[];
+  keyPoints?: string[];
   estMin?: number;
   rewardNim?: number;
   challengeId?: string;
@@ -166,6 +199,12 @@ export interface Attempt {
   feedback: string;
   submittedAt: number;
   timings?: any;
+  proof?: {
+    id?: string;
+    publicId?: string;
+    score?: number;
+    passed?: boolean;
+  } | null;
   reward?: {
     granted: boolean;
     amountNim?: number;

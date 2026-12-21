@@ -99,11 +99,18 @@ export class MarketplaceService {
   }
 
   async listTasks(userId, { onlyQualified = false } = {}) {
-    const filtered = await this.store.filter('marketplace_tasks', (t) => t.status === 'open' && t.clientId !== userId);
+    const [tasks, allApplications, users] = await Promise.all([
+      this.store.filter('marketplace_tasks', (t) => t.status === 'open' && t.clientId !== userId),
+      this.store.all('task_applications'),
+      this.store.all('users'),
+    ]);
+    // Hide legacy seeded demo-client tasks from real users in production.
+    const hideDemo = this.config.env === 'production' || process.env.DB_MODE === 'supabase';
+    const demoClientIds = hideDemo
+      ? new Set(users.filter((u) => u.isDemo || u.walletMode === 'demo').map((u) => u.id))
+      : new Set();
+    const filtered = tasks.filter((t) => !demoClientIds.has(t.clientId));
     const sorted = filtered.sort((a, b) => b.postedAt - a.postedAt);
-    
-    // Batch fetch all applications ONCE instead of querying for each task
-    const allApplications = await this.store.all('task_applications');
     
     // Batch fetch user skills ONCE to avoid N+1 skill lookups
     let userSkillsMap = null;
@@ -113,13 +120,19 @@ export class MarketplaceService {
     }
     
     // Pass both allApplications and userSkillsMap to taskView to avoid N+1 queries
-    const tasks = await Promise.all(sorted.map((t) => this.taskView(t, userId, allApplications, userSkillsMap)));
-    return onlyQualified ? tasks.filter((t) => t.qualification.qualified) : tasks;
+    const views = await Promise.all(sorted.map((t) => this.taskView(t, userId, allApplications, userSkillsMap)));
+    return onlyQualified ? views.filter((t) => t.qualification.qualified) : views;
   }
 
   async get(taskId, userId) {
     const t = await this.store.get('marketplace_tasks', taskId);
-    return t ? this.taskView(t, userId) : null;
+    if (!t) return null;
+    const hideDemo = this.config.env === 'production' || process.env.DB_MODE === 'supabase';
+    if (hideDemo) {
+      const client = await this.users.get(t.clientId);
+      if (client?.isDemo || client?.walletMode === 'demo') return null;
+    }
+    return this.taskView(t, userId);
   }
 
   async apply(taskId, user, pitch) {
@@ -128,6 +141,12 @@ export class MarketplaceService {
       throw Object.assign(new Error('This task is no longer open.'), { code: 'NOT_OPEN', status: 409 });
     if (task.clientId === user.id)
       throw Object.assign(new Error('You cannot apply to your own task.'), { code: 'OWN_TASK', status: 400 });
+    const hideDemo = this.config.env === 'production' || process.env.DB_MODE === 'supabase';
+    if (hideDemo) {
+      const client = await this.users.get(task.clientId);
+      if (client?.isDemo || client?.walletMode === 'demo')
+        throw Object.assign(new Error('This task is no longer open.'), { code: 'NOT_OPEN', status: 409 });
+    }
     if (task.minProof && Number(task.minProof.min) > 0) {
       const us = await this.skills.userSkill(user.id, task.minProof.skillSlug);
       if (!us || us.score < task.minProof.min)
@@ -173,6 +192,12 @@ export class MarketplaceService {
 
     const task = await this.store.get('marketplace_tasks', taskId);
     if (!task) throw Object.assign(new Error('Task not found.'), { code: 'NOT_FOUND', status: 404 });
+    const hideDemo = this.config.env === 'production' || process.env.DB_MODE === 'supabase';
+    if (hideDemo) {
+      const client = await this.users.get(task.clientId);
+      if (client?.isDemo || client?.walletMode === 'demo')
+        throw Object.assign(new Error('This task is no longer open.'), { code: 'NOT_OPEN', status: 409 });
+    }
     const app = await this.store.find('task_applications', (a) => a.taskId === taskId && a.userId === user.id && ['accepted', 'submitted'].includes(a.status));
     if (!app) throw Object.assign(new Error('You need an accepted application first.'), { code: 'NOT_ACCEPTED', status: 403 });
     if (task.status === 'completed') throw Object.assign(new Error('Task already completed.'), { code: 'DONE', status: 409 });
@@ -191,11 +216,11 @@ export class MarketplaceService {
     });
     await this.store.update('marketplace_tasks', taskId, { status: 'assigned', completedAt: null });
     this.notify.push(task.clientId, {
-      type: 'task_delivery_submitted', emoji: '📦', title: `Delivery submitted: ${task.title}`,
+      type: 'task_delivery_submitted', emoji: '📬', title: `Delivery submitted: ${task.title}`,
       body: 'The applicant submitted their work for review.', href: '#/work',
     });
-    this.store.save();
-    return this.store.get('task_applications', app.id);
+    await this.store.save();
+    return await this.store.get('task_applications', app.id);
   }
 
   async completeTask(taskId, user, payload = {}) {
@@ -221,10 +246,10 @@ export class MarketplaceService {
         reviewFeedback: String(feedback || '').slice(0, 500),
       });
       this.notify.push(app.userId, {
-        type: 'task_revision_requested', emoji: '📝', title: `Revision requested: ${task.title}`,
+        type: 'task_revision_requested', emoji: '🔄', title: `Revision requested: ${task.title}`,
         body: feedback || 'The client requested changes before approval.', href: '#/work',
       });
-      this.store.save();
+      await this.store.save();
       return { approved: false, message: 'Delivery returned for revision.' };
     }
 
@@ -254,7 +279,7 @@ export class MarketplaceService {
     await this.users.updateRoleReputation(app.userId, 'applicant', applicantTrustDelta);
     await this.users.updateRoleReputation(task.clientId, 'client', clientTrustDelta);
     await this.users.checkAchievements(app.userId);
-    this.store.save();
+    await this.store.save();
     return { approved: true, netLuna: net, feeLuna: fee, message: 'Delivery approved and escrow released.' };
   }
 
@@ -292,7 +317,7 @@ export class MarketplaceService {
       type: 'task_review', emoji: '⭐', title: `Task reviewed: ${task.title}`,
       body: `Your work was rated ${normalizedRating}/5.`, href: '#/profile',
     });
-    this.store.save();
+    await this.store.save();
     return review;
   }
 
@@ -324,7 +349,7 @@ export class MarketplaceService {
       body: 'The task poster accepted your application. You can now deliver the work.', href: '#/work',
     });
     await this.store.save();
-    return this.store.get('task_applications', application.id);
+    return await this.store.get('task_applications', application.id);
   }
 
   async postTask(user, { title, description, budgetNim, skillSlug = null, minScore = 0, tags = [], escrowTxId = '' }) {
@@ -367,12 +392,12 @@ export class MarketplaceService {
         }
       }
 
-      const task = this.store.insert('marketplace_tasks', {
+      const task = await this.store.insert('marketplace_tasks', {
         id: uid('task'), title: String(title).slice(0, 120), description: String(description).slice(0, 1000), tags,
         budgetLuna: budget, minProof: skillSlug ? { skillSlug, min: Math.min(Math.max(minScore, 0), 100) } : null,
         clientId: user.id, status: 'open', autoAccept: false, escrowTxId: clientEscrowTxId || null, postedAt: now(),
       });
-      this.store.save();
+      await this.store.save();
       return this.taskView(task, user.id);
     } catch (err) {
       if (debitTx) {

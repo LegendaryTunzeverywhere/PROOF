@@ -43,6 +43,9 @@ const PrivacyPage = lazy(() => import("@/pages/PrivacyPage").then(m => ({ defaul
 const TermsPage = lazy(() => import("@/pages/TermsPage").then(m => ({ default: m.TermsPage })));
 const RewardsPage = lazy(() => import("@/pages/RewardsPage").then(m => ({ default: m.RewardsPage })));
 const AdminDashboard = lazy(() => import("@/pages/AdminDashboard").then(m => ({ default: m.AdminDashboard })));
+const PublicSkillPage = lazy(() => import("@/pages/PublicSharePages").then(m => ({ default: m.PublicSkillPage })));
+const PublicTaskPage = lazy(() => import("@/pages/PublicSharePages").then(m => ({ default: m.PublicTaskPage })));
+const PublicProofPage = lazy(() => import("@/pages/PublicSharePages").then(m => ({ default: m.PublicProofPage })));
 
 function ProtectedRoutes() {
   const { user, loading } = useAuth();
@@ -216,6 +219,10 @@ export default function App() {
           <Routes>
             {/* Public landing/onboarding page */}
             <Route path="/" element={<OnboardingPage />} />
+            {/* Public share pages */}
+            <Route path="/skill/:slug" element={<PublicSkillPage />} />
+            <Route path="/task/:id" element={<PublicTaskPage />} />
+            <Route path="/p/:publicId" element={<PublicProofPage />} />
 
             {/* Protected app routes */}
             <Route path="/*" element={<ProtectedRoutes />} />

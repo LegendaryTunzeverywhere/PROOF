@@ -133,21 +133,21 @@ export async function seed(store) {
 
   /* sponsored challenges (spec §14) */
   store.insert('sponsored_challenges', {
-    id: 'spon_python', title: 'Community Python Challenge', skillSlug: 'python',
+    id: 'spon_python', title: 'Community Python Challenge', skillSlug: 'python', isDemo: true,
     description: 'Sponsored by the Naija Tech Community. Learn Python, pass the final assessment, split the pool.',
     emoji: '🐍', sponsor: 'Naija Tech Community',
     poolLuna: luna(500), topLuna: luna(200), qualifiedLuna: luna(300),
     participants: 87, endsInDays: 12,
   });
   store.insert('sponsored_challenges', {
-    id: 'spon_web', title: 'Web Dev Sprint', skillSlug: 'web-development',
+    id: 'spon_web', title: 'Web Dev Sprint', skillSlug: 'web-development', isDemo: true,
     description: 'Ship your first landing page in 14 days. Every qualified proofer earns from the pool.',
     emoji: '💻', sponsor: 'Bara Studio',
     poolLuna: luna(250), topLuna: luna(100), qualifiedLuna: luna(150),
     participants: 41, endsInDays: 9,
   });
   store.insert('sponsored_challenges', {
-    id: 'spon_ai', title: 'AI Workflow Weekend', skillSlug: 'ai',
+    id: 'spon_ai', title: 'AI Workflow Weekend', skillSlug: 'ai', isDemo: true,
     description: 'Design an AI workflow that saves a real business hours. Best proofs share 180 NIM.',
     emoji: '🤖', sponsor: 'Hajar Textiles',
     poolLuna: luna(180), topLuna: luna(80), qualifiedLuna: luna(100),
@@ -158,7 +158,7 @@ export async function seed(store) {
   const mkSession = (teacher, o) => {
     const { daysAgo, ratings, ...rest } = o;
     return store.insert('teaching_sessions', {
-      id: uid('ts'), teacherId: teacher.id, bookings: o.bookings || 0,
+      id: uid('ts'), teacherId: teacher.id, bookings: o.bookings || 0, isDemo: true,
       rating: ratings ? ratings.reduce((a, b) => a + b, 0) : null,
       ratingCount: ratings ? ratings.length : 0,
       createdAt: now() - (daysAgo || 20) * 86400000,

@@ -90,9 +90,27 @@ export class ChallengeService {
     this.evaluations = new EvaluationService(store, config);
     /** @type {{key: string, challenge: object}|null} per-day memo of the daily challenge */
     this.#dailyCache = null;
+    this.#locks = new Map();
   }
 
   #dailyCache;
+  #locks;
+
+  /** Serialize per-user/challenge start + submit so one proof can never be passed twice concurrently. */
+  async #withLock(key, fn) {
+    const previous = this.#locks.get(key) || Promise.resolve();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const tail = previous.then(() => gate);
+    this.#locks.set(key, tail);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.#locks.get(key) === tail) this.#locks.delete(key);
+    }
+  }
 
   /* ── challenge creation (from generated paths & daily) ─────────── */
   createFromTemplate({ skillSlug, template, pathId = null, dayIndex = null, kindOverride = null }) {
@@ -154,6 +172,10 @@ export class ChallengeService {
 
   /* ── attempts ──────────────────────────────────────────────────── */
   async startAttempt(userId, challengeId) {
+    return this.#withLock(`${userId}:${challengeId}`, () => this.#startAttemptLocked(userId, challengeId));
+  }
+
+  async #startAttemptLocked(userId, challengeId) {
     const ch = await this.get(challengeId);
     if (!ch) throw Object.assign(new Error('Challenge not found.'), { code: 'NOT_FOUND', status: 404 });
 
@@ -324,6 +346,11 @@ export class ChallengeService {
   }
 
   async submitAttempt(userId, attemptId, rawPayload) {
+    const initial = await this.getAttempt(userId, attemptId);
+    return this.#withLock(`${userId}:${initial.challengeId}`, () => this.#submitAttemptLocked(userId, attemptId, rawPayload));
+  }
+
+  async #submitAttemptLocked(userId, attemptId, rawPayload) {
     const attempt = await this.getAttempt(userId, attemptId);
     if (attempt.status !== 'in_progress')
       throw Object.assign(new Error('This attempt was already submitted.'), { code: 'ALREADY_SUBMITTED', status: 409 });
@@ -407,17 +434,19 @@ export class ChallengeService {
     await this.store.save();
 
     // ── skill + user progression ──
+    // Failed attempts are practice only: no reward, no XP, no skill/proof
+    // changes. The learner can retake later. A pass is final (locked forever).
     let skillResult = null;
-    const user = this.users.get(userId);
-    const proofsAttempted = (user.proofsAttempted || 0) + 1;
-    const proofsPassed = evaluation.pass ? (user.proofsPassed || 0) + 1 : (user.proofsPassed || 0);
+    const user = await this.users.get(userId);
+    const proofsAttempted = (user?.proofsAttempted || 0) + 1;
+    const proofsPassed = evaluation.pass ? (user?.proofsPassed || 0) + 1 : (user?.proofsPassed || 0);
     await this.store.update('users', userId, { proofsAttempted, proofsPassed, updatedAt: now() });
 
-    if (ch.skillSlug) skillResult = await this.skills.applyProofResult(userId, ch.skillSlug, {
+    if (evaluation.pass && ch.skillSlug) skillResult = await this.skills.applyProofResult(userId, ch.skillSlug, {
       score: evaluation.score, passed: evaluation.pass, challengeKind: ch.kind,
     });
 
-    const proof = ch.skillSlug
+    const proof = evaluation.pass && ch.skillSlug
       ? await this.skills.recordProof({
           userId, skillSlug: ch.skillSlug, challengeId: ch.id, challengeTitle: ch.title,
           kind: ch.kind, score: evaluation.score, passed: evaluation.pass, evaluationId: evaluation.id,
@@ -426,9 +455,11 @@ export class ChallengeService {
     
     console.log(`[submitAttempt] recording proof with score=${evaluation.score}, passed=${evaluation.pass}, skillSlug=${ch.skillSlug || 'none'}`);
 
-    const xpGain = evaluation.pass ? ch.xp : 10;
-    const xp = await this.users.addXp(userId, xpGain, evaluation.pass ? 'Proof passed' : 'Attempt', `proof:${ch.id}:${userId}:${attempt.id}`);
-    await this.users.touchStreak(userId);
+    const xpGain = evaluation.pass ? ch.xp : 0;
+    const xp = xpGain > 0
+      ? await this.users.addXp(userId, xpGain, 'Proof passed', `proof:${ch.id}:${userId}:${attempt.id}`)
+      : { leveledUp: false, newLevel: null };
+    if (evaluation.pass) await this.users.touchStreak(userId);
 
     // ── economy ──
     let rewardResult = { granted: false, reason: 'NOT_ELIGIBLE' };
@@ -479,6 +510,7 @@ export class ChallengeService {
         title: `Feedback ready: ${ch.title}`,
         body: `${evaluation.score}/100 — so close. See what to improve.`,
         href: `#/attempt/${attempt.id}`,
+        microPayout: false,
       });
     }
     for (const a of newAchievements)

@@ -149,10 +149,25 @@ export function generateLearningPath(input) {
 
   const unitsPerDay = clamp(Math.round(minutesPerDay / 20), 1, 3);
 
+  // Enrich study items with the outcomes and key ideas the learner should walk
+  // away with. These flow through the path view so the curriculum reads like a
+  // real syllabus (what you will learn, day focus, weekly milestones).
+  const objectivesForTopic = (t) => {
+    if (!t) return [];
+    if (Array.isArray(t.objectives) && t.objectives.length) return t.objectives.map(String).slice(0, 3);
+    if (Array.isArray(t.lesson?.keyPoints) && t.lesson.keyPoints.length) return t.lesson.keyPoints.map(String).slice(0, 3);
+    return [t.title];
+  };
+
   // Build the item sequence: study → proof checkpoints → final assessment.
   const seq = [];
   topics.forEach((t, i) => {
-    seq.push({ kind: 'study', topic: t.slug, title: t.title, estMin: t.estMin, xp: 20, rewardNim: 0 });
+    seq.push({
+      kind: 'study', topic: t.slug, title: t.title, estMin: t.estMin, xp: 20, rewardNim: 0,
+      summary: t.lesson?.tldr ? String(t.lesson.tldr) : undefined,
+      objectives: objectivesForTopic(t),
+      keyPoints: Array.isArray(t.lesson?.keyPoints) ? t.lesson.keyPoints.map(String).slice(0, 4) : [],
+    });
     const ch = t.challenge;
     const isProject = ch?.kind === 'project';
     if (ch && (isProject || (i + 1) % 2 === 0 || i === topics.length - 1)) {
@@ -163,13 +178,20 @@ export function generateLearningPath(input) {
         estMin: ch.timeMin,
         xp: ch.xp,
         rewardNim: ch.rewardNim,
+        summary: ch.brief ? String(ch.brief) : undefined,
+        objectives: Array.isArray(ch.requirements) ? ch.requirements.map(String).slice(0, 3) : [],
         challengeTemplate: ch,
       });
     }
   });
   const fin = kb.finalAssessment;
   if (fin) {
-    seq.push({ kind: 'final', topic: topics[topics.length - 1]?.slug, title: fin.title, estMin: fin.timeMin, xp: fin.xp, rewardNim: fin.rewardNim, challengeTemplate: fin });
+    seq.push({
+      kind: 'final', topic: topics[topics.length - 1]?.slug, title: fin.title, estMin: fin.timeMin, xp: fin.xp, rewardNim: fin.rewardNim,
+      summary: fin.brief ? String(fin.brief) : undefined,
+      objectives: Array.isArray(fin.requirements) ? fin.requirements.map(String).slice(0, 3) : [],
+      challengeTemplate: fin,
+    });
   }
 
   // Chunk into days (max 3 units/day), keeping proofs on their own day when day is full.
@@ -186,6 +208,96 @@ export function generateLearningPath(input) {
 
   const rewardPool = seq.reduce((a, d) => a + (d.rewardNim || 0), 0);
   const levelLabel = level ? level[0].toUpperCase() + level.slice(1) : 'Beginner';
+
+  const dayViews = days.map((d, i) => {
+    const proofItem = d.items.find((x) => x.kind === 'proof' || x.kind === 'project' || x.kind === 'final');
+    const studyItems = d.items.filter((x) => x.kind === 'study');
+    const objectives = [];
+    for (const item of d.items) {
+      for (const objective of item.objectives || []) {
+        const clean = String(objective || '').trim();
+        if (clean && !objectives.includes(clean)) objectives.push(clean);
+      }
+      if (objectives.length >= 3) break;
+    }
+    const focus = studyItems.length
+      ? studyItems.map((x) => x.title).join(' + ')
+      : proofItem?.title || d.items[0]?.title || '';
+    return {
+      index: i + 1,
+      title: proofItem ? `Prove: ${shortTitle(proofItem.title)}` : shortTitle(d.items[0].title),
+      kind: proofItem ? (proofItem.kind === 'final' ? 'final' : 'proof') : 'study',
+      focus: focus.length > 70 ? `${focus.slice(0, 67).trimEnd()}…` : focus,
+      objectives,
+      estMin: d.items.reduce((a, x) => a + x.estMin, 0),
+      xp: d.items.reduce((a, x) => a + x.xp, 0),
+      rewardNim: d.items.reduce((a, x) => a + (x.rewardNim || 0), 0),
+      items: d.items,
+    };
+  });
+
+  // Path-level learning outcomes: the concrete abilities the learner can show
+  // off when the path is complete.
+  const outcomes = [];
+  for (const t of topics) {
+    for (const objective of objectivesForTopic(t)) {
+      const clean = String(objective || '').trim();
+      if (clean && !outcomes.includes(clean)) outcomes.push(clean);
+      if (outcomes.length >= 8) break;
+    }
+    if (outcomes.length >= 8) break;
+  }
+
+  // Weekly milestones keep long paths feeling manageable and make it obvious
+  // what "on track" means for the week.
+  const weekThemes = ['Foundations', 'Build & Practice', 'Proof & Mastery'];
+  const weekViews = [];
+  for (let i = 0; i < dayViews.length; i += 7) {
+    const slice = dayViews.slice(i, i + 7);
+    const weekIndex = Math.floor(i / 7) + 1;
+    const totalWeeks = Math.ceil(dayViews.length / 7);
+    const theme = totalWeeks === 1
+      ? 'Full path'
+      : weekIndex === 1
+      ? weekThemes[0]
+      : weekIndex === totalWeeks
+      ? weekThemes[2]
+      : weekThemes[1];
+    const weekObjectives = [];
+    for (const day of slice) {
+      for (const objective of day.objectives || []) {
+        if (!weekObjectives.includes(objective)) weekObjectives.push(objective);
+        if (weekObjectives.length >= 3) break;
+      }
+      if (weekObjectives.length >= 3) break;
+    }
+    weekViews.push({
+      index: weekIndex,
+      title: totalWeeks === 1 ? 'This week’s plan' : `Week ${weekIndex} · ${theme}`,
+      theme,
+      dayIndexes: slice.map((day) => day.index),
+      estMin: slice.reduce((a, day) => a + day.estMin, 0),
+      xp: slice.reduce((a, day) => a + day.xp, 0),
+      rewardNim: slice.reduce((a, day) => a + (day.rewardNim || 0), 0),
+      objectives: weekObjectives,
+    });
+  }
+  for (const day of dayViews) {
+    const week = weekViews.find((w) => w.dayIndexes.includes(day.index));
+    day.week = week?.index || 1;
+    day.milestone = week ? day.index === week.dayIndexes[week.dayIndexes.length - 1] : false;
+  }
+
+  const totalMin = dayViews.reduce((a, d) => a + d.estMin, 0);
+  const curriculum = {
+    lessons: dayViews.reduce((a, d) => a + d.items.filter((x) => x.kind === 'study').length, 0),
+    proofs: dayViews.reduce((a, d) => a + d.items.filter((x) => x.kind === 'proof').length, 0),
+    projects: dayViews.reduce((a, d) => a + d.items.filter((x) => x.kind === 'project').length, 0),
+    finals: dayViews.reduce((a, d) => a + d.items.filter((x) => x.kind === 'final').length, 0),
+    totalMin,
+    estimatedHours: Math.round((totalMin / 60) * 10) / 10,
+  };
+
   return {
     goal,
     domain: suggestion.domain,
@@ -198,19 +310,11 @@ export function generateLearningPath(input) {
     minutesPerDay,
     level: levelLabel,
     style: design.label.toLowerCase(),
-    days: days.map((d, i) => {
-      const mainItem = d.items.find((x) => x.kind !== 'study') || d.items[0];
-      const proofItem = d.items.find((x) => x.kind === 'proof' || x.kind === 'project' || x.kind === 'final');
-      return {
-        index: i + 1,
-        title: proofItem ? `Prove: ${shortTitle(proofItem.title)}` : shortTitle(d.items[0].title),
-        kind: proofItem ? (proofItem.kind === 'final' ? 'final' : 'proof') : 'study',
-        estMin: d.items.reduce((a, x) => a + x.estMin, 0),
-        xp: d.items.reduce((a, x) => a + x.xp, 0),
-        rewardNim: d.items.reduce((a, x) => a + (x.rewardNim || 0), 0),
-        items: d.items,
-      };
-    }),
+    outcomes,
+    totalMin,
+    curriculum,
+    weeks: weekViews,
+    days: dayViews,
     totalXp: seq.reduce((a, x) => a + x.xp, 0),
     rewardNim: rewardPool,
     meta: {

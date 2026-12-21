@@ -55,8 +55,12 @@ export function PathDetailView({ pathId }: PathDetailViewProps) {
     );
   }
 
+  const isItemComplete = (item: any) => item.kind === 'study'
+    ? Boolean(item.practiceDone)
+    : item.attempt?.status === 'passed';
+
   const getDayIcon = (day: any) => {
-    const allDone = day.items.every((i: any) => i.lessonDone || i.attempt);
+    const allDone = day.items.every(isItemComplete);
     if (day.kind === 'final') return '🏆';
     if (day.kind !== 'study') return '🎯';
     if (allDone) return '✅';
@@ -88,6 +92,69 @@ export function PathDetailView({ pathId }: PathDetailViewProps) {
     const currentIndex = studySequence.findIndex((entry) => entry.day.index === dayIndex && entry.itemIndex === itemIndex);
     return currentIndex > 0 && studySequence.slice(0, currentIndex).some((entry) => !entry.item.practiceDone);
   };
+
+  // Curriculum overview: outcomes, weekly milestones, and workload stats.
+  const derivedOutcomes: string[] = path.outcomes?.length
+    ? path.outcomes
+    : (() => {
+        const list: string[] = [];
+        for (const day of path.days as any[]) {
+          for (const item of day.items || []) {
+            if (item.kind !== 'study') continue;
+            for (const objective of item.objectives || []) {
+              const clean = String(objective || '').trim();
+              if (clean && !list.includes(clean) && list.length < 8) list.push(clean);
+            }
+          }
+        }
+        return list.length ? list : path.days.slice(0, 4).map((day: any) => day.title);
+      })();
+
+  const daysList = path.days as any[];
+  const totalMin = path.totalMin ?? daysList.reduce((sum, day) => sum + Number(day.estMin || 0), 0);
+  const curriculum = path.curriculum ?? {
+    lessons: daysList.reduce((sum, day) => sum + (day.items || []).filter((item: any) => item.kind === 'study').length, 0),
+    proofs: daysList.reduce((sum, day) => sum + (day.items || []).filter((item: any) => item.kind === 'proof').length, 0),
+    projects: daysList.reduce((sum, day) => sum + (day.items || []).filter((item: any) => item.kind === 'project').length, 0),
+    finals: daysList.reduce((sum, day) => sum + (day.items || []).filter((item: any) => item.kind === 'final').length, 0),
+    totalMin,
+    estimatedHours: Math.round((totalMin / 60) * 10) / 10,
+  };
+  const weeks = path.weeks?.length
+    ? path.weeks
+    : daysList.reduce((acc: any[], day: any, i: number) => {
+        const weekIndex = Math.floor(i / 7) + 1;
+        let week = acc.find((entry) => entry.index === weekIndex);
+        if (!week) {
+          const totalWeeks = Math.ceil(daysList.length / 7);
+          const theme = totalWeeks === 1 ? 'Full path' : weekIndex === 1 ? 'Foundations' : weekIndex === totalWeeks ? 'Proof & Mastery' : 'Build & Practice';
+          week = {
+            index: weekIndex,
+            title: totalWeeks === 1 ? 'This week’s plan' : `Week ${weekIndex} · ${theme}`,
+            theme,
+            dayIndexes: [],
+            estMin: 0,
+            xp: 0,
+            rewardNim: 0,
+            objectives: [],
+          };
+          acc.push(week);
+        }
+        week.dayIndexes.push(day.index);
+        week.estMin += Number(day.estMin || 0);
+        week.xp += Number(day.xp || 0);
+        week.rewardNim += Number(day.rewardNim || 0);
+        for (const objective of day.objectives || []) {
+          if (week.objectives.length < 3 && !week.objectives.includes(objective)) week.objectives.push(objective);
+        }
+        return acc;
+      }, []);
+
+  const estimatedFinish = (() => {
+    const finish = new Date();
+    finish.setDate(finish.getDate() + Math.max(1, daysList.length) - 1);
+    return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(finish);
+  })();
 
   return (
     <div className="space-y-6">
@@ -140,9 +207,98 @@ export function PathDetailView({ pathId }: PathDetailViewProps) {
             <span className="rounded-full bg-white/20 px-3 py-1 text-sm font-medium text-white backdrop-blur-sm">
               {path.totalXp} XP total
             </span>
+            <span className="rounded-full bg-white/20 px-3 py-1 text-sm font-medium text-white backdrop-blur-sm">
+              {curriculum.estimatedHours}h total
+            </span>
           </div>
         </div>
       </Reveal>
+
+      {/* Curriculum Overview */}
+      <Reveal delay={0.07}>
+        <div className="grid gap-4 lg:grid-cols-[1.25fr_0.75fr]">
+          {derivedOutcomes.length > 0 && (
+            <div className="rounded-2xl border border-line bg-surface p-5 shadow-sm">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted">What you'll learn</h2>
+              <p className="mt-1 text-sm text-muted">
+                By the end of this path you'll be able to:
+              </p>
+              <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+                {derivedOutcomes.map((outcome) => (
+                  <li key={outcome} className="flex items-start gap-2 text-sm text-ink">
+                    <span className="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full bg-brand-soft text-[10px] font-bold text-brand" aria-hidden="true">✓</span>
+                    <span>{outcome}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="rounded-2xl border border-line bg-surface p-5 shadow-sm">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted">Curriculum at a glance</h2>
+            <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
+              <div className="rounded-xl bg-elevated p-3">
+                <dt className="text-xs text-muted">Lessons</dt>
+                <dd className="mt-0.5 text-xl font-bold text-ink">{curriculum.lessons}</dd>
+              </div>
+              <div className="rounded-xl bg-elevated p-3">
+                <dt className="text-xs text-muted">Proof checkpoints</dt>
+                <dd className="mt-0.5 text-xl font-bold text-ink">{curriculum.proofs + curriculum.projects + curriculum.finals}</dd>
+              </div>
+              <div className="rounded-xl bg-elevated p-3">
+                <dt className="text-xs text-muted">Total study time</dt>
+                <dd className="mt-0.5 text-xl font-bold text-ink">{curriculum.estimatedHours}h</dd>
+              </div>
+              <div className="rounded-xl bg-elevated p-3">
+                <dt className="text-xs text-muted">Finish by</dt>
+                <dd className="mt-0.5 text-sm font-bold text-ink">{estimatedFinish}</dd>
+              </div>
+            </dl>
+            <p className="mt-3 text-xs text-muted">
+              One day at a time at {path.minutesPerDay} min/day · {path.days.length} days.
+            </p>
+          </div>
+        </div>
+      </Reveal>
+
+      {/* Weekly Plan */}
+      {weeks.length > 0 && (
+        <Reveal delay={0.08}>
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">Weekly plan</h2>
+              <span className="text-sm text-muted">{weeks.length} week{weeks.length === 1 ? '' : 's'}</span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {weeks.map((week) => (
+                <div key={week.index} className="rounded-2xl border border-line bg-surface p-4 shadow-sm">
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-sm font-bold text-ink">{week.title}</h3>
+                    <span className="shrink-0 rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-semibold text-brand">
+                      Days {week.dayIndexes[0]}–{week.dayIndexes[week.dayIndexes.length - 1]}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
+                    <span>{week.estMin} min</span>
+                    <span>+{week.xp} XP</span>
+                    {week.rewardNim > 0 && <span className="font-semibold text-gold">+{week.rewardNim} NIM</span>}
+                  </div>
+                  {week.objectives?.length > 0 && (
+                    <ul className="mt-2 space-y-1">
+                      {week.objectives.slice(0, 3).map((objective: string) => (
+                        <li key={objective} className="flex items-start gap-1.5 text-xs text-muted">
+                          <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-brand" aria-hidden="true" />
+                          <span>{objective}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </Reveal>
+      )}
 
       {/* Days List */}
       <Reveal delay={0.1}>
@@ -156,7 +312,7 @@ export function PathDetailView({ pathId }: PathDetailViewProps) {
 
           <div className="space-y-3">
             {path.days.map((day: any) => {
-              const allDone = day.items.every((i: any) => i.lessonDone || i.attempt);
+              const allDone = day.items.every(isItemComplete);
               const icon = getDayIcon(day);
 
               return (
@@ -183,15 +339,23 @@ export function PathDetailView({ pathId }: PathDetailViewProps) {
                       <h3 className="text-base font-bold text-ink">
                         Day {day.index} · {day.title}
                       </h3>
+                      {day.focus && (
+                        <p className="mt-0.5 text-sm font-medium text-ink-soft">{day.focus}</p>
+                      )}
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted">
                         <span>{day.estMin} min</span>
                         <span>·</span>
                         <span>+{day.xp} XP</span>
-                        {day.rewardNim && (
+                        {day.rewardNim > 0 && (
                           <>
                             <span>·</span>
                             <span className="font-semibold text-gold">+{day.rewardNim} NIM</span>
                           </>
+                        )}
+                        {day.milestone && (
+                          <span className="rounded-full bg-gold/10 px-2 py-0.5 text-[11px] font-semibold text-gold">
+                            Week {day.week || 1} milestone
+                          </span>
                         )}
                       </div>
                     </div>
@@ -204,6 +368,19 @@ export function PathDetailView({ pathId }: PathDetailViewProps) {
 
                   {/* Day Items */}
                   <div className="border-t border-line p-4">
+                    {day.objectives?.length > 0 && (
+                      <div className="mb-3 rounded-xl border border-brand/20 bg-brand-soft/40 p-3">
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-brand">Today's goals</p>
+                        <ul className="mt-1.5 space-y-1">
+                          {day.objectives.map((objective: string) => (
+                            <li key={objective} className="flex items-start gap-2 text-sm text-ink">
+                              <span className="mt-0.5 text-brand" aria-hidden="true">✓</span>
+                              <span>{objective}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                     <div className="space-y-2">
                       {day.items.map((item: any, idx: number) => {
                         const lessonLocked = item.kind === 'study' && isLessonLocked(day.index, idx, item);
@@ -257,7 +434,15 @@ export function PathDetailView({ pathId }: PathDetailViewProps) {
                             )}
 
                             {/* Action Button */}
-                            {item.kind === 'study' && lessonLocked ? (
+                            {item.kind === 'study' && item.practiceDone ? (
+                              <span
+                                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-ok/30 bg-ok-soft px-3 py-2 text-sm font-semibold text-ok"
+                                title="Completed lessons are locked and cannot be redone"
+                              >
+                                <LockClosedIcon className="h-4 w-4" aria-hidden="true" />
+                                Completed
+                              </span>
+                            ) : item.kind === 'study' && lessonLocked ? (
                               <span
                                 className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-sm font-semibold text-muted"
                                 title="Finish the previous lesson's practice to unlock this lesson"
@@ -268,18 +453,9 @@ export function PathDetailView({ pathId }: PathDetailViewProps) {
                             ) : item.kind === 'study' ? (
                               <Link
                                 to={`/learn/lesson/${pathId}/${path.skillSlug}/${item.topic}?day=${day.index}`}
-                                onClick={() => {
-                                  const url = `/learn/lesson/${pathId}/${path.skillSlug}/${item.topic}?day=${day.index}`;
-                                  console.log('[PathDetailView] Navigating to lesson:', url);
-                                  console.log('[PathDetailView] PathId:', pathId, 'Skill:', path.skillSlug, 'Topic:', item.topic);
-                                }}
-                                className={`shrink-0 rounded-lg px-4 py-2 text-sm font-semibold transition-colors ${
-                                  item.lessonDone
-                                    ? 'bg-elevated text-ink hover:bg-surface-2'
-                                    : 'bg-brand text-white hover:bg-brand-deep'
-                                }`}
+                                className="shrink-0 rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-deep"
                               >
-                                {item.lessonDone ? 'Review' : 'Learn'}
+                                {item.lessonDone ? 'Finish practice' : 'Learn'}
                               </Link>
                             ) : (
                               <Link

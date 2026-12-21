@@ -27,6 +27,7 @@ export class RewardService {
     this.config = config;
     this.treasury = treasury;
     this.notifications = null;
+    this.claimLocks = new Set();
     store.declareUniques('rewards', ['key']);   // ← duplicate-claim prevention
     store.declareUniques('wallet_txs', []);
   }
@@ -106,9 +107,21 @@ export class RewardService {
   }
 
   async claimDaily({ userId, challengeId, streak }) {
-    const user = await this.#user(userId);
     const activeStreak = Math.max(1, Number(streak) || 1);
     const key = `${userId}:daily:${this.todayKey()}`;
+    if (this.claimLocks.has(key)) {
+      return { granted: false, reason: 'ALREADY_CLAIMED', amountNim: 0, streak: activeStreak };
+    }
+    this.claimLocks.add(key);
+    try {
+      return await this.#claimDailyLocked({ userId, challengeId, activeStreak, key });
+    } finally {
+      this.claimLocks.delete(key);
+    }
+  }
+
+  async #claimDailyLocked({ userId, challengeId, activeStreak, key }) {
+    const user = await this.#user(userId);
     if (await this.store.find('rewards', (reward) => reward.userId === userId && reward.key === key)) {
       return { granted: false, reason: 'ALREADY_CLAIMED', amountNim: 0, streak: activeStreak };
     }

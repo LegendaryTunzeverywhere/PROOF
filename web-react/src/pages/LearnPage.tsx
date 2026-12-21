@@ -3,6 +3,7 @@ import { Link, useParams, useNavigate } from 'react-router-dom';
 import { Reveal } from '../components/Reveal';
 import { PathDetailView } from '../components/PathDetailView';
 import { LessonView } from '../components/LessonView';
+import { StreakCalendarCard } from '../components/StreakCalendarCard';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { pathsService } from '../services/paths.service';
@@ -331,6 +332,11 @@ function LearnHubView() {
           </div>
         </Reveal>
       )}
+
+      {/* Daily streak calendar reminder */}
+      <Reveal delay={0.08}>
+        <StreakCalendarCard />
+      </Reveal>
 
       {/* Your Paths Section */}
       {paths.length > 0 && (

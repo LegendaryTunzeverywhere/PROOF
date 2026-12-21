@@ -2,6 +2,9 @@ import { useState, useEffect } from 'react';
 import { PanelHeader } from '../components/PanelHeader';
 import { Reveal } from '../components/Reveal';
 import { Achievements } from '../components/Achievements';
+import { ShareButton } from '../components/ShareButton';
+import { StreakCalendarCard } from '../components/StreakCalendarCard';
+import { skillShareUrl } from '../lib/share';
 import { HexCoinIcon, TrophyIcon } from '../components/Icons';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -226,6 +229,11 @@ export function ProfilePage() {
         </Reveal>
       )}
 
+      {/* Daily streak calendar reminder */}
+      <Reveal delay={0.06}>
+        <StreakCalendarCard compact />
+      </Reveal>
+
       {/* Recent Transactions */}
       <Reveal delay={0.08}>
         <div className="space-y-4">
@@ -375,6 +383,16 @@ export function ProfilePage() {
                           style={{ width: `${skill.score}%` }}
                         />
                       </div>
+                      <div className="mt-3 flex items-center justify-between gap-2">
+                        <span className="text-xs text-muted">Share this verified skill</span>
+                        <ShareButton
+                          compact
+                          label="Share skill"
+                          url={skillShareUrl(skill.skillSlug, user.username)}
+                          title={`${user.username} is verified in ${skillName(skill)} (${skill.score}%) on PROOF`}
+                          text={`I'm verified in ${skillName(skill)} with a ${skill.score}% proof score on PROOF. Prove it, don't just say it.`}
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -416,6 +434,16 @@ export function ProfilePage() {
                     <div
                       className="h-full bg-gradient-to-r from-brand to-brand-deep transition-all duration-500"
                       style={{ width: `${skill.score}%` }}
+                    />
+                  </div>
+                  <div className="mt-3 flex items-center justify-between gap-2">
+                    <span className="text-xs text-muted">Share this skill</span>
+                    <ShareButton
+                      compact
+                      label="Share skill"
+                      url={skillShareUrl(skill.skillSlug, user.username)}
+                      title={`${user.username} is learning ${skillName(skill)} on PROOF`}
+                      text={`I'm learning ${skillName(skill)} on PROOF — ${skill.score}% of the way to verified.`}
                     />
                   </div>
                 </div>

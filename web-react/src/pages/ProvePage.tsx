@@ -10,6 +10,8 @@ import { CodeEditor } from '../components/CodeEditor';
 import { TypeOnlyInput } from '../components/TypeOnlyInput';
 import { LanguageSpeechPractice } from '../components/LanguageSpeechPractice';
 import { ShareOnXButton } from '../components/ShareOnXButton';
+import { ShareButton } from '../components/ShareButton';
+import { proofShareUrl } from '../lib/share';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { getPageCopy } from '../i18n/pageCopy';
@@ -83,10 +85,23 @@ function ChallengeDetailView({ challengeId, returnPathId }: { challengeId: strin
       if (challengeId === 'daily') {
         const dailyRes = await challengesService.getTodayDaily();
         setChallenge(dailyRes.challenge);
-        setAttemptId(dailyRes.attemptId);
+        if (dailyRes.passed && dailyRes.passedAttempt) {
+          setResult({ ...dailyRes.passedAttempt, feedback: dailyRes.passedAttempt.feedback || '' });
+          setAttemptId(dailyRes.passedAttempt.id);
+        } else {
+          setResult(null);
+          setAttemptId(dailyRes.openAttemptId || null);
+        }
       } else {
         const res = await challengesService.getChallenge(challengeId);
         setChallenge(res.challenge);
+        if (res.passed && res.passedAttempt) {
+          setResult({ ...res.passedAttempt, feedback: res.passedAttempt.feedback || '' });
+          setAttemptId(res.passedAttempt.id);
+        } else {
+          setResult(null);
+          setAttemptId(res.openAttemptId || null);
+        }
       }
     } catch (err: any) {
       console.error('Failed to load challenge:', err);
@@ -116,6 +131,11 @@ function ChallengeDetailView({ challengeId, returnPathId }: { challengeId: strin
       setAttemptId(res.attemptId);
     } catch (err: any) {
       console.error('Failed to start attempt:', err);
+      if (err?.code === 'ALREADY_PASSED') {
+        // Passed proofs are locked forever — reload to show the final result.
+        await loadChallenge();
+        return;
+      }
       setError(err.message || 'Failed to start attempt');
     }
   };
@@ -210,6 +230,16 @@ function ChallengeDetailView({ challengeId, returnPathId }: { challengeId: strin
             {passed ? 'Proof Passed!' : 'Keep Trying!'}
           </h2>
           <p className="mt-2 text-lg font-semibold text-ink">Score: {result.score}%</p>
+          {passed && (
+            <p className="mt-2 text-sm text-muted">
+              This proof is locked forever and cannot be retaken.
+            </p>
+          )}
+          {!passed && (
+            <p className="mt-2 text-sm text-muted">
+              No reward was issued for this attempt. You can retake it after reviewing the feedback.
+            </p>
+          )}
           
           {result.reward?.granted && passed && (
             <p className="mt-3 text-base text-ink">
@@ -230,8 +260,14 @@ function ChallengeDetailView({ challengeId, returnPathId }: { challengeId: strin
             </div>
           )}
 
-          <div className="mt-6 flex gap-3 justify-center">
-            {passed && <ShareOnXButton text={shareText} />}
+          <div className="mt-6 flex flex-wrap gap-3 justify-center">
+            <ShareButton
+              url={proofShareUrl(result.proof?.publicId)}
+              title={passed ? `I proved ${challenge.title} on PROOF` : `My ${challenge.title} attempt on PROOF`}
+              text={shareText}
+              label="Share proof link"
+            />
+            {passed && <ShareOnXButton text={shareText} url={proofShareUrl(result.proof?.publicId)} />}
             <Link
               to={returnHref}
               className="rounded-lg border border-line bg-surface px-6 py-3 font-semibold text-ink transition-colors hover:bg-elevated"

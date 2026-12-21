@@ -10,8 +10,20 @@ export const challengesService = {
   /**
    * Get a specific challenge by ID
    */
-  async getChallenge(id: string): Promise<{ challenge: Challenge }> {
-    return api.get<{ challenge: Challenge }>(`/api/challenges/${id}`);
+  async getChallenge(id: string): Promise<{
+    challenge: Challenge;
+    openAttemptId?: string | null;
+    passed?: boolean;
+    locked?: boolean;
+    passedAttempt?: Attempt | null;
+  }> {
+    return api.get<{
+      challenge: Challenge;
+      openAttemptId?: string | null;
+      passed?: boolean;
+      locked?: boolean;
+      passedAttempt?: Attempt | null;
+    }>(`/api/challenges/${id}`);
   },
 
   /**
@@ -28,7 +40,15 @@ export const challengesService = {
   /**
    * Get today's daily challenge
    */
-  async getTodayDaily(): Promise<{ challenge: DailyChallenge; done: boolean; passed: boolean; attemptId: string | null }> {
+  async getTodayDaily(): Promise<{
+    challenge: DailyChallenge;
+    done: boolean;
+    passed: boolean;
+    locked?: boolean;
+    attemptId: string | null;
+    openAttemptId?: string | null;
+    passedAttempt?: Attempt | null;
+  }> {
     return api.get('/api/daily');
   },
 
