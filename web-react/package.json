@@ -13,6 +13,7 @@
     "@heroicons/react": "^2.2.0",
     "chess.js": "^1.0.0-beta.8",
     "clsx": "^2.1.1",
+    "motion": "^15.0.3",
     "react": "^19.0.0",
     "react-chessboard": "^4.7.3",
     "react-dom": "^19.0.0",

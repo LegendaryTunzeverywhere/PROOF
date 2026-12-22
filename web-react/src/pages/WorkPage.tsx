@@ -515,8 +515,8 @@ export function WorkPage({ initialTab = 'work' }: { initialTab?: Tab }) {
               Cancel
             </button>
             <button
-              type="button"
-              onClick={submitCreateSession as any}
+              type="submit"
+              form="create-session-form"
               disabled={createSessionLoading}
               className="rounded-lg bg-brand px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-brand-deep disabled:cursor-wait disabled:opacity-60"
             >
@@ -525,7 +525,7 @@ export function WorkPage({ initialTab = 'work' }: { initialTab?: Tab }) {
           </>
         }
       >
-        <form className="space-y-4" onSubmit={submitCreateSession}>
+        <form id="create-session-form" className="space-y-4" onSubmit={submitCreateSession}>
           <label className="grid gap-1 text-sm font-semibold text-muted">
             Session title
             <input

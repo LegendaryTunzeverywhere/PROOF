@@ -1527,6 +1527,18 @@ route('GET', '/api/challenges', async (ctx) => {
   });
 });
 
+function evaluationFeedbackText(evaluation) {
+  if (!evaluation) return '';
+  if (evaluation.feedback) return String(evaluation.feedback);
+  const parts = [];
+  if (Array.isArray(evaluation.strengths) && evaluation.strengths.length)
+    parts.push(`Strengths: ${evaluation.strengths.join(' · ')}`);
+  if (Array.isArray(evaluation.improvements) && evaluation.improvements.length)
+    parts.push(`To improve: ${evaluation.improvements.join(' · ')}`);
+  if (evaluation.nextStep) parts.push(`Next step: ${evaluation.nextStep}`);
+  return parts.join('\n\n');
+}
+
 route('GET', '/api/challenges/:id', async (ctx) => {
   const { user, params, res } = ctx;
   let ch = await challenges.get(params.id);
@@ -1546,9 +1558,10 @@ route('GET', '/api/challenges/:id', async (ctx) => {
   ]);
   let passedAttemptView = null;
   if (passedAttempt) {
-    const [evaluation, proof] = await Promise.all([
+    const [evaluation, proof, us] = await Promise.all([
       passedAttempt.evaluationId ? store.get('evaluations', passedAttempt.evaluationId) : null,
       store.find('skill_proofs', (p) => p.userId === user.id && p.challengeId === ch.id && p.passed),
+      ch.skillSlug ? skills.userSkill(user.id, ch.skillSlug) : null,
     ]);
     passedAttemptView = {
       id: passedAttempt.id,
@@ -1556,11 +1569,12 @@ route('GET', '/api/challenges/:id', async (ctx) => {
       challengeId: passedAttempt.challengeId,
       status: 'passed',
       score: passedAttempt.score,
-      feedback: evaluation?.feedback || '',
+      feedback: evaluationFeedbackText(evaluation),
       submittedAt: passedAttempt.submittedAt,
       rewardClaimed: !!passedAttempt.rewardClaimed,
       reward: passedAttempt.rewardClaimed ? { granted: true, amountNim: challengeView(ch).rewardNim || 0 } : undefined,
       proof: proof ? { id: proof.id, publicId: proof.publicId, score: proof.score, passed: true } : null,
+      skill: us ? { slug: ch.skillSlug, score: us.score, tier: skills.tierFor(us.score), verified: !!us.verified } : null,
     };
   }
   json(res, 200, {
@@ -1586,7 +1600,7 @@ route('GET', '/api/daily', async (ctx) => {
     const evaluation = passedAttempt.evaluationId ? await store.get('evaluations', passedAttempt.evaluationId) : null;
     passedAttemptView = {
       id: passedAttempt.id, userId: passedAttempt.userId, challengeId: passedAttempt.challengeId,
-      status: 'passed', score: passedAttempt.score, feedback: evaluation?.feedback || '',
+      status: 'passed', score: passedAttempt.score, feedback: evaluationFeedbackText(evaluation),
       submittedAt: passedAttempt.submittedAt, rewardClaimed: !!passedAttempt.rewardClaimed,
       reward: passedAttempt.rewardClaimed ? { granted: true, amountNim: daily.rewardNim || 0 } : undefined,
     };

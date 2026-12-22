@@ -210,6 +210,13 @@ export interface Attempt {
     amountNim?: number;
     reason?: string;
   };
+  skill?: {
+    slug: string;
+    score: number;
+    tier: string;
+    verified: boolean;
+    previousScore?: number;
+  } | null;
 }
 
 export interface RewardResult {

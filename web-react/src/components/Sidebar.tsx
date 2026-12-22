@@ -112,7 +112,7 @@ function SidebarBody({ isDark, onToggleTheme }: Common) {
 
 export function Sidebar(props: Common) {
   return (
-    <aside className="sticky top-0 hidden h-screen w-[230px] shrink-0 flex-col border-r border-line bg-surface xl:w-[248px] lg:flex">
+    <aside className="hidden h-dvh w-[230px] shrink-0 flex-col border-r border-line bg-surface xl:w-[248px] lg:flex">
       <SidebarBody {...props} />
     </aside>
   );

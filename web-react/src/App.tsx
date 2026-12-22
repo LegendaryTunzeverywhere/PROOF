@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate, Link } from "react-router-dom";
+import { motion, MotionConfig } from "motion/react";
 import { MobileSidebar, Sidebar } from "@/components/Sidebar";
 import { TopBar } from "@/components/TopBar";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -52,7 +53,13 @@ function ProtectedRoutes() {
   const { resolvedTheme, cycleTheme } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
+  const mainRef = useRef<HTMLElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+
+  // Each route lives in a fixed app shell; only the main pane scrolls.
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 });
+  }, [location.pathname]);
 
   // Determine if current theme is dark (for Sidebar toggle display)
   const isDark = resolvedTheme === 'dark';
@@ -99,14 +106,14 @@ function ProtectedRoutes() {
 
   // User is authenticated, show main app
   return (
-    <div className="flex min-h-screen flex-col bg-app">
+    <div className="flex h-dvh max-h-dvh overflow-hidden bg-app">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-60 focus:rounded-lg focus:bg-brand focus:px-4 focus:py-2 focus:text-[13px] focus:font-semibold focus:text-white"
       >
         Skip to content
       </a>
-      <div className="flex min-h-screen flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <Sidebar isDark={isDark} onToggleTheme={cycleTheme} />
         <MobileSidebar
           open={menuOpen}
@@ -115,14 +122,24 @@ function ProtectedRoutes() {
           onToggleTheme={cycleTheme}
         />
 
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <TopBar onOpenMenu={() => setMenuOpen(true)} />
 
-          <main id="main-content" className="flex-1 px-4 pt-4 pb-2 sm:px-5 sm:pt-5 lg:px-6">
+          <main
+            ref={mainRef}
+            id="main-content"
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-4 pb-4 sm:px-5 sm:pt-5 lg:px-6"
+          >
             <ErrorBoundary>
               <Suspense fallback={<PageLoader />}>
-                <Routes>
-                  <Route path="/home" element={<HomePage />} />
+                <motion.div
+                  key={location.pathname}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                >
+                  <Routes location={location}>
+                    <Route path="/home" element={<HomePage />} />
                   <Route path="/learn" element={<LearnPage />} />
                   <Route path="/learn/chess" element={<ChessLearningPage />} />
                   <Route path="/learn/path/:id" element={<LearnPage />} />
@@ -151,13 +168,17 @@ function ProtectedRoutes() {
                   <Route path="/rewards" element={<RewardsPage />} />
                   <Route path="*" element={<Navigate to="/home" replace />} />
                 </Routes>
+                </motion.div>
               </Suspense>
             </ErrorBoundary>
           </main>
 
-          <footer className="mt-auto flex flex-col gap-3 border-t border-line bg-surface px-4 pt-5 pb-4 text-[12.5px] text-faint sm:flex-row sm:items-center sm:justify-between sm:px-5 lg:px-6">
+          <footer
+            className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-line bg-surface px-4 py-2.5 text-[11.5px] text-faint sm:px-5 lg:px-6"
+            style={{ paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom))' }}
+          >
             <p>© {new Date().getFullYear()} Proof Labs — learn, prove, earn.</p>
-            <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-4 gap-y-1">
               {[
                 { label: "Docs", to: "https://github.com/LegendaryTunzeverywhere/PROOF#readme", external: true },
                 { label: "Community", to: "https://t.me/Proof_on_nimiq", external: true },
@@ -204,6 +225,7 @@ function ProtectedRoutes() {
 export default function App() {
   return (
     <ErrorBoundary>
+      <MotionConfig reducedMotion="user">
       <BrowserRouter
         future={{
           v7_startTransition: true,
@@ -229,6 +251,7 @@ export default function App() {
           </Routes>
         </Suspense>
       </BrowserRouter>
+      </MotionConfig>
     </ErrorBoundary>
   );
 }

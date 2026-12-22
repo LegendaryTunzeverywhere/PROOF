@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { motion, useReducedMotion } from 'motion/react';
 import { PanelHeader } from '../components/PanelHeader';
 import { Reveal } from '../components/Reveal';
 import { DailyChallenge } from '../components/DailyChallenge';
@@ -9,7 +10,6 @@ import { ChessProofBoard, type ChessProofPayload } from '../components/chess/Che
 import { CodeEditor } from '../components/CodeEditor';
 import { TypeOnlyInput } from '../components/TypeOnlyInput';
 import { LanguageSpeechPractice } from '../components/LanguageSpeechPractice';
-import { ShareOnXButton } from '../components/ShareOnXButton';
 import { ShareButton } from '../components/ShareButton';
 import { proofShareUrl } from '../lib/share';
 import { useAuth } from '../context/AuthContext';
@@ -170,8 +170,14 @@ function ChallengeDetailView({ challengeId, returnPathId }: { challengeId: strin
         payload.text = code;
       }
       
-      const res = await challengesService.submitAttempt(attemptId, payload);
-      setResult({ ...res.attempt, reward: res.reward });
+      const res = await challengesService.submitAttempt(attemptId, payload) as any;
+      const evaluation = res.evaluation || null;
+      const feedback = evaluation?.feedback || [
+        evaluation?.strengths?.length ? `Strengths: ${evaluation.strengths.join(' · ')}` : '',
+        evaluation?.improvements?.length ? `To improve: ${evaluation.improvements.join(' · ')}` : '',
+        evaluation?.nextStep ? `Next step: ${evaluation.nextStep}` : '',
+      ].filter(Boolean).join('\n\n');
+      setResult({ ...res.attempt, feedback, reward: res.reward, skill: res.skill ?? null });
       await refreshUser();
     } catch (err: any) {
       console.error('Failed to submit attempt:', err);
@@ -207,90 +213,273 @@ function ChallengeDetailView({ challengeId, returnPathId }: { challengeId: strin
   // Show result if submission was successful
   if (result) {
     const passed = result.status === 'passed';
+    const score = Math.max(0, Math.min(100, Math.round(Number(result.score) || 0)));
+    const skillName = (result.skill?.slug || challenge.skillSlug || '').replace(/-/g, ' ');
+    const skillTier = result.skill?.tier || '';
+    const rewardNim = Number(result.reward?.amountNim ?? 0);
+    const rewardGranted = passed && Boolean(result.reward?.granted);
+    const xpEarned = passed ? Number(challenge.xp || 0) : 0;
     const shareText = passed
-      ? `I proved I can ${challenge.title} on PROOF${result.score ? ` with a ${result.score}% score` : ''}${result.reward?.granted ? ` and earned ${result.reward.amountNim} NIM` : ''}${challenge.xp ? ` (+${challenge.xp} XP)` : ''}.`
-      : `I took on ${challenge.title} on PROOF and scored ${result.score}%. Back to practice.`;
-    
+      ? `I proved I can ${challenge.title} on PROOF${score ? ` with a ${score}% score` : ''}${rewardGranted ? ` and earned ${rewardNim} NIM` : ''}${challenge.xp ? ` (+${challenge.xp} XP)` : ''}.`
+      : `I took on ${challenge.title} on PROOF and scored ${score}%. Back to practice.`;
+    const retry = () => {
+      setResult(null);
+      setCode('');
+      setSpeechTranscript('');
+      resetTypingTelemetry();
+      setChessPayload({ positions: [] });
+      handleStartAttempt();
+    };
+
     return (
-      <div className="space-y-6">
-        <div className="flex items-center gap-3">
-          <Link
-            to={returnHref}
-            className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium text-muted transition-colors hover:bg-elevated"
-          >
-            ← Back
-          </Link>
+      <div className="mx-auto w-full max-w-4xl space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <BackButton to={returnHref} label={returnLabel} />
+          {passed && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-ok/25 bg-ok-soft px-3 py-1.5 text-xs font-bold text-ok">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5" aria-hidden="true">
+                <rect x="5" y="11" width="14" height="10" rx="2" />
+                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              </svg>
+              Locked result
+            </span>
+          )}
         </div>
 
-        <div className={`proof-result-card rounded-2xl border p-8 text-center ${passed ? 'border-ok bg-ok-soft' : 'border-warn bg-warn-soft'}`}>
-          <div className={`proof-result-icon mx-auto mb-4 grid h-16 w-16 place-items-center rounded-2xl ${passed ? 'bg-ok/15 text-ok' : 'bg-warn/15 text-warn'}`}>
-            {passed ? <CheckIcon className="h-8 w-8" /> : <ProveIcon className="h-8 w-8" />}
-          </div>
-          <h2 className={`text-2xl font-bold ${passed ? 'text-ok' : 'text-warn'}`}>
-            {passed ? 'Proof Passed!' : 'Keep Trying!'}
-          </h2>
-          <p className="mt-2 text-lg font-semibold text-ink">Score: {result.score}%</p>
-          {passed && (
-            <p className="mt-2 text-sm text-muted">
-              This proof is locked forever and cannot be retaken.
-            </p>
-          )}
-          {!passed && (
-            <p className="mt-2 text-sm text-muted">
-              No reward was issued for this attempt. You can retake it after reviewing the feedback.
-            </p>
-          )}
-          
-          {result.reward?.granted && passed && (
-            <p className="mt-3 text-base text-ink">
-              +{result.reward.amountNim} NIM earned! 🎁
-            </p>
-          )}
-          
-          {challenge.xp && passed && (
-            <p className="mt-2 text-sm text-muted">
-              +{challenge.xp} XP
-            </p>
-          )}
+        {passed ? (
+          <motion.section
+            initial={{ opacity: 0, y: 18, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ type: 'spring', stiffness: 260, damping: 26, mass: 0.9 }}
+            className="overflow-hidden rounded-3xl border border-brand/25 bg-surface shadow-xl"
+          >
+            <div
+              className="relative overflow-hidden px-6 py-8 sm:px-10 sm:py-10"
+              style={{
+                background: 'radial-gradient(120% 140% at 100% 0%, rgba(233,170,25,.34), transparent 46%), radial-gradient(95% 120% at 0% 100%, rgba(35,173,153,.38), transparent 55%), linear-gradient(140deg, #121538 0%, #1F2763 52%, #113f39 130%)',
+              }}
+            >
+              <div className="pointer-events-none absolute -right-16 -top-20 h-56 w-56 rounded-full bg-gold/20 blur-3xl" aria-hidden="true" />
+              <div className="pointer-events-none absolute -bottom-24 -left-10 h-56 w-56 rounded-full bg-brand/25 blur-3xl" aria-hidden="true" />
 
-          {result.feedback && (
-            <div className="mt-6 rounded-lg bg-surface p-4 text-left">
-              <h3 className="font-semibold text-ink">Feedback:</h3>
-              <p className="mt-2 text-sm text-muted whitespace-pre-wrap">{result.feedback}</p>
+              <div className="relative flex flex-col items-center gap-7 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-col items-center gap-4 text-center sm:flex-row sm:items-center sm:gap-5 sm:text-left">
+                  <motion.div
+                    initial={{ scale: 0.45, rotate: -14, opacity: 0 }}
+                    animate={{ scale: 1, rotate: 0, opacity: 1 }}
+                    transition={{ type: 'spring', stiffness: 300, damping: 18, delay: 0.1 }}
+                    className="grid h-20 w-20 shrink-0 place-items-center rounded-[1.75rem] bg-white/10 shadow-inner ring-1 ring-white/25 backdrop-blur"
+                  >
+                    <span className="grid h-14 w-14 place-items-center rounded-2xl bg-gradient-to-br from-[#2BC4AE] to-[#147568] shadow-lg">
+                      <CheckIcon className="h-8 w-8 text-white" />
+                    </span>
+                  </motion.div>
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-[10px] font-black uppercase tracking-[0.18em] text-white/85 ring-1 ring-white/15">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#5eead4]" aria-hidden="true" />
+                      Verified proof
+                    </div>
+                    <h1 className="mt-2.5 text-3xl font-black tracking-tight text-white sm:text-4xl">
+                      Proof Passed!
+                    </h1>
+                    <p className="mt-1.5 max-w-lg text-sm font-medium leading-relaxed text-white/80 sm:text-[15px]">
+                      {challenge.title}
+                    </p>
+                  </div>
+                </div>
+
+                <motion.div
+                  initial={{ scale: 0.7, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ type: 'spring', stiffness: 260, damping: 20, delay: 0.16 }}
+                  className="relative grid h-32 w-32 shrink-0 place-items-center rounded-full"
+                  style={{ background: `conic-gradient(#F0C43A ${score * 3.6}deg, rgba(255,255,255,.14) 0deg)` }}
+                >
+                  <div className="grid h-[112px] w-[112px] place-items-center rounded-full bg-[#1B2159] shadow-inner ring-1 ring-white/10">
+                    <div className="text-center">
+                      <div className="text-4xl font-black leading-none text-white"><AnimatedScore value={score} /></div>
+                      <div className="mt-1.5 text-[9px] font-bold uppercase tracking-[0.18em] text-white/55">score / 100</div>
+                    </div>
+                  </div>
+                </motion.div>
+              </div>
+
+              <div className="relative mt-7 flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-black/30 px-3 py-1.5 text-xs font-semibold text-white/90 ring-1 ring-white/15">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5" aria-hidden="true">
+                    <rect x="5" y="11" width="14" height="10" rx="2" />
+                    <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                  </svg>
+                  Locked forever — this proof cannot be retaken
+                </span>
+                {skillTier && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-xs font-semibold text-white/90 ring-1 ring-white/15">
+                    🏆 {skillTier} tier
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <motion.div
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.32, delay: 0.2, ease: 'easeOut' }}
+              className="grid gap-3 bg-surface p-4 sm:grid-cols-3 sm:p-5"
+            >
+              <div className="rounded-2xl border border-line bg-elevated/60 p-4">
+                <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.14em] text-muted">
+                  <span className="grid h-6 w-6 place-items-center rounded-lg bg-brand-soft text-brand" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5">
+                      <path d="M12 3 4 7v5c0 4.5 3.4 8.7 8 9.8 4.6-1.1 8-5.3 8-9.8V7l-8-4Z" />
+                      <path d="m9 12 2 2 4-4" />
+                    </svg>
+                  </span>
+                  Skill
+                </div>
+                <div className="mt-2.5 text-lg font-bold capitalize text-ink">{skillName || 'Daily challenge'}</div>
+                <div className="mt-1 text-xs text-muted">
+                  {result.skill?.verified ? `Verified${skillTier ? ` · ${skillTier}` : ''}` : skillTier || 'Proof recorded'}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-line bg-elevated/60 p-4">
+                <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.14em] text-muted">
+                  <span className="grid h-6 w-6 place-items-center rounded-lg bg-gold-soft text-gold" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5">
+                      <circle cx="12" cy="12" r="9" />
+                      <path d="M12 7v10M9.5 9.5h4a1.8 1.8 0 0 1 0 3.6h-3a1.8 1.8 0 0 0 0 3.6h4" />
+                    </svg>
+                  </span>
+                  Reward
+                </div>
+                <div className={`mt-2.5 text-lg font-bold ${rewardGranted ? 'text-gold' : 'text-muted'}`}>
+                  {rewardGranted ? `+${rewardNim.toFixed(1)} NIM` : 'No NIM reward'}
+                </div>
+                <div className="mt-1 text-xs text-muted">
+                  {rewardGranted ? 'Added to your balance' : 'This challenge has no NIM pool'}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-line bg-elevated/60 p-4">
+                <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.14em] text-muted">
+                  <span className="grid h-6 w-6 place-items-center rounded-lg bg-brand-soft text-brand" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5">
+                      <path d="m13 2-8 12h6l-1 8 8-12h-6l1-8Z" />
+                    </svg>
+                  </span>
+                  XP earned
+                </div>
+                <div className="mt-2.5 text-lg font-bold text-brand">{xpEarned ? `+${xpEarned} XP` : '—'}</div>
+                <div className="mt-1 text-xs text-muted">Locked in for this proof</div>
+              </div>
+            </motion.div>
+            </motion.section>
+          ) : (
+          <section className="overflow-hidden rounded-3xl border border-warn/35 bg-surface shadow-lg">
+            <div className="border-b border-warn/20 bg-warn-soft/60 px-6 py-7 sm:px-8">
+              <div className="flex flex-col items-center gap-5 text-center sm:flex-row sm:justify-between sm:text-left">
+                <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-center sm:gap-4">
+                  <div className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-warn/15 text-warn">
+                    <ProveIcon className="h-7 w-7" />
+                  </div>
+                  <div>
+                    <h1 className="text-2xl font-black text-ink sm:text-3xl">Keep Trying!</h1>
+                    <p className="mt-1 max-w-lg text-sm text-muted">{challenge.title}</p>
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-warn/30 bg-surface px-5 py-3 text-center">
+                  <div className="text-3xl font-black text-warn">{score}%</div>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted">attempt score</div>
+                </div>
+              </div>
+              <div className="mt-5 rounded-xl border border-warn/25 bg-surface/80 px-4 py-3 text-sm text-muted">
+                No reward, XP, or skill score was issued for this attempt. Review the feedback below, then retake it when you're ready.
+              </div>
+            </div>
+          </section>
+        )}
+
+        {result.feedback && (
+          <motion.section
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.32, delay: 0.26, ease: 'easeOut' }}
+            className="rounded-2xl border border-line bg-surface p-5 shadow-sm sm:p-6"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className={`grid h-8 w-8 place-items-center rounded-xl ${passed ? 'bg-brand-soft text-brand' : 'bg-warn-soft text-warn'}`} aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4">
+                  <path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10Z" />
+                  <path d="M8 9h8M8 13h5" />
+                </svg>
+              </span>
+              <h2 className="text-lg font-extrabold tracking-tight text-ink">Evaluator feedback</h2>
+            </div>
+            <p className="mt-3 whitespace-pre-wrap text-[15px] leading-7 text-ink-soft">{result.feedback}</p>
+          </motion.section>
+        )}
+
+        <motion.section
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.32, delay: 0.32, ease: 'easeOut' }}
+          className="rounded-2xl border border-line bg-surface p-5 shadow-sm"
+        >
+          {passed ? (
+            <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex items-start gap-3">
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5">
+                    <rect x="5" y="11" width="14" height="10" rx="2" />
+                    <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                  </svg>
+                </span>
+                <div>
+                  <h2 className="text-lg font-extrabold tracking-tight text-ink">This result is final</h2>
+                  <p className="mt-1 max-w-xl text-sm leading-relaxed text-muted">
+                    Passed proofs are locked forever and cannot be retaken. Share your achievement or keep moving on your path.
+                  </p>
+                </div>
+              </div>
+              <div className="flex w-full flex-col-reverse gap-2.5 sm:w-auto sm:flex-row sm:items-center">
+                <ShareButton
+                  url={proofShareUrl(result.proof?.publicId)}
+                  title={`I proved ${challenge.title} on PROOF`}
+                  text={shareText}
+                  label="Share"
+                  className="w-full sm:w-auto [&>button]:h-12 [&>button]:w-full [&>button]:rounded-xl [&>button]:px-5 [&>button]:text-sm"
+                />
+                <Link
+                  to={returnHref}
+                  className="inline-flex h-12 w-full items-center justify-center rounded-xl bg-brand px-6 text-sm font-bold tracking-tight text-white shadow-[0_10px_24px_-14px_rgba(35,173,153,.9)] transition-all hover:-translate-y-[1px] hover:bg-brand-deep sm:w-auto"
+                >
+                  {returnLabel}
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="text-base font-bold text-ink">Ready for another attempt?</h2>
+                <p className="mt-0.5 text-sm text-muted">Use the feedback above, improve your answer, and resubmit.</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  onClick={retry}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-brand px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-brand-deep"
+                >
+                  Try Again <ArrowRightIcon className="h-4 w-4" />
+                </button>
+                <Link
+                  to={returnHref}
+                  className="inline-flex items-center justify-center rounded-lg border border-line bg-surface px-5 py-3 text-sm font-semibold text-ink transition-colors hover:bg-elevated"
+                >
+                  {returnLabel}
+                </Link>
+              </div>
             </div>
           )}
-
-          <div className="mt-6 flex flex-wrap gap-3 justify-center">
-            <ShareButton
-              url={proofShareUrl(result.proof?.publicId)}
-              title={passed ? `I proved ${challenge.title} on PROOF` : `My ${challenge.title} attempt on PROOF`}
-              text={shareText}
-              label="Share proof link"
-            />
-            {passed && <ShareOnXButton text={shareText} url={proofShareUrl(result.proof?.publicId)} />}
-            <Link
-              to={returnHref}
-              className="rounded-lg border border-line bg-surface px-6 py-3 font-semibold text-ink transition-colors hover:bg-elevated"
-            >
-              {returnLabel}
-            </Link>
-            {!passed && (
-              <button
-                onClick={() => {
-                  setResult(null);
-                  setCode('');
-                  setSpeechTranscript('');
-                    resetTypingTelemetry();
-                  setChessPayload({ positions: [] });
-                  handleStartAttempt();
-                }}
-                className="rounded-lg bg-brand px-6 py-3 font-semibold text-white transition-colors hover:bg-brand-deep"
-              >
-                Try Again
-              </button>
-            )}
-          </div>
-        </div>
+        </motion.section>
       </div>
     );
   }
@@ -298,12 +487,7 @@ function ChallengeDetailView({ challengeId, returnPathId }: { challengeId: strin
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-3">
-        <Link
-          to={returnHref}
-          className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium text-muted transition-colors hover:bg-elevated"
-        >
-          ← Back
-        </Link>
+        <BackButton to={returnHref} label={returnLabel} />
       </div>
 
       <Reveal className="reveal-in">
@@ -761,4 +945,51 @@ function ProveHubView() {
       </Reveal>
     </div>
   );
+}
+
+function BackButton({ to, label }: { to: string; label: string }) {
+  const text = label.replace(/^Back to\s*/i, '');
+  return (
+    <motion.div whileHover={{ x: -2 }} whileTap={{ scale: 0.97 }} className="inline-flex shrink-0">
+      <Link
+        to={to}
+        className="group inline-flex items-center gap-2.5 rounded-2xl border border-line bg-surface py-1.5 pl-1.5 pr-4 shadow-sm transition-colors hover:border-brand/40 hover:bg-elevated focus:outline-none focus:ring-2 focus:ring-brand/30"
+      >
+        <span className="grid h-9 w-9 place-items-center rounded-xl bg-elevated text-muted transition-colors group-hover:bg-brand group-hover:text-white">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden="true">
+            <path d="M19 12H5M12 19l-7-7 7-7" />
+          </svg>
+        </span>
+        <span className="flex flex-col text-left leading-tight">
+          <span className="text-[9px] font-bold uppercase tracking-[0.16em] text-muted">Prove</span>
+          <span className="text-[13px] font-bold text-ink">{text || 'Back'}</span>
+        </span>
+      </Link>
+    </motion.div>
+  );
+}
+
+function AnimatedScore({ value }: { value: number }) {
+  const reduceMotion = useReducedMotion();
+  const [display, setDisplay] = useState(reduceMotion ? value : 0);
+
+  useEffect(() => {
+    if (reduceMotion) {
+      setDisplay(value);
+      return;
+    }
+    let frame = 0;
+    const duration = 800;
+    const start = performance.now();
+    const tick = (time: number) => {
+      const progress = Math.min(1, (time - start) / duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      setDisplay(Math.round(value * eased));
+      if (progress < 1) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [value, reduceMotion]);
+
+  return <>{display}</>;
 }

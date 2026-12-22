@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { motion } from 'motion/react';
 import { LockClosedIcon } from '@heroicons/react/24/outline';
 import { Reveal } from './Reveal';
 import { pathsService } from '../services/paths.service';
@@ -271,7 +272,7 @@ export function PathDetailView({ pathId }: PathDetailViewProps) {
             </div>
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {weeks.map((week) => (
-                <div key={week.index} className="rounded-2xl border border-line bg-surface p-4 shadow-sm">
+                <motion.div key={week.index} initial={{opacity:0,y:14}} animate={{opacity:1,y:0}} transition={{duration:0.3, delay:0.1, ease:'easeOut'}} whileHover={{y:-2}} className="rounded-2xl border border-line bg-surface p-4 shadow-sm">
                   <div className="flex items-start justify-between gap-2">
                     <h3 className="text-sm font-bold text-ink">{week.title}</h3>
                     <span className="shrink-0 rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-semibold text-brand">
@@ -293,7 +294,7 @@ export function PathDetailView({ pathId }: PathDetailViewProps) {
                       ))}
                     </ul>
                   )}
-                </div>
+                </motion.div>
               ))}
             </div>
           </div>
